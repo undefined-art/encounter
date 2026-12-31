@@ -6,6 +6,11 @@ priv fn cell(mut v: tui.View<Msg>, text: str, width: u16, color: u32, picked: bo
     v.text_untrusted(text, .{ width: .fixed(width), foreground: paint(color), background })
 }
 
+/// A dice roll in the notation of the language.
+fn notation(roll: str, lang: u64) -> str {
+    if CODES[lang] == "ru" { roll.replace("d", "к") } else { roll.clone() }
+}
+
 /// A health bar of `width` cells. Anyone still standing keeps at least one.
 fn bar(hits: i64, max_hits: i64, width: u64) -> str {
     let filled = if max_hits > 0 { (hits.to_u64() * width + max_hits.to_u64() - 1) / max_hits.to_u64() } else { 0 }

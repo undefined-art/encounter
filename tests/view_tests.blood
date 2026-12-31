@@ -83,7 +83,7 @@ test "a monster's attack, conditions and note are all on screen" {
     c.note = "у двери"
     insert(mut s.encounter, move c)
     let shown = screen(s)
-    assert shown.contains("+4 1d6+2") && shown.contains("Отравлен") && shown.contains("Заметка: у двери")
+    assert shown.contains("+4 1к6+2") && shown.contains("Отравлен") && shown.contains("Заметка: у двери")
 }
 
 test "each side shows the selected one and the other side whoever still stands" {

@@ -49,11 +49,11 @@ const PROMPT_ADD: [str; 5] = [
     "Ajouter (gobelin 3 / Lyra 17 24 15)",
 ]
 const PROMPT_DAMAGE: [str; 5] = [
-    "Урон (7 или 2d6+3)", "Damage (7 or 2d6+3)", "Schaden (7 oder 2d6+3)", "Daño (7 o 2d6+3)",
+    "Урон (7 или 2к6+3)", "Damage (7 or 2d6+3)", "Schaden (7 oder 2d6+3)", "Daño (7 o 2d6+3)",
     "Dégâts (7 ou 2d6+3)",
 ]
 const PROMPT_HEAL: [str; 5] = [
-    "Лечение (7 или 2d6+3)", "Heal (7 or 2d6+3)", "Heilung (7 oder 2d6+3)", "Curar (7 o 2d6+3)",
+    "Лечение (7 или 2к6+3)", "Heal (7 or 2d6+3)", "Heilung (7 oder 2d6+3)", "Curar (7 o 2d6+3)",
     "Soins (7 ou 2d6+3)",
 ]
 const PROMPT_INITIATIVE: [str; 5] = [
@@ -69,7 +69,7 @@ const HEALS: [str; 5] = ["лечится", "heals", "heilt", "se cura", "se soig
 const FALLS: [str; 5] = ["падает!", "goes down!", "geht zu Boden!", "cae!", "tombe !"]
 const LEAVES: [str; 5] = ["покидает бой", "leaves the fight", "verlässt den Kampf", "abandona el combate", "quitte le combat"]
 const CONFIRM: [str; 5] = [
-    "Убрать? Нажмите x ещё раз:", "Remove? Press x again:", "Entfernen? Nochmal x:",
+    "Нажмите x ещё раз, чтобы убрать:", "Remove? Press x again:", "Entfernen? Nochmal x:",
     "¿Quitar? Pulsa x otra vez:", "Retirer ? Encore x :",
 ]
 
@@ -86,7 +86,7 @@ const BAD_MONSTER: [str; 5] = [
     "Monstre inconnu. Le vôtre : nom ini PV CA",
 ]
 const BAD_ROLL: [str; 5] = [
-    "Не понял бросок. Примеры: 7, d20, 2d6+3", "Bad roll. Try 7, d20, 2d6+3",
+    "Неверный бросок. Примеры: 7, к20, 2к6+3", "Bad roll. Try 7, d20, 2d6+3",
     "Wurf unklar. Etwa 7, d20, 2d6+3", "Tirada no válida: 7, d20, 2d6+3",
     "Jet incompris : 7, d20, 2d6+3",
 ]
@@ -157,9 +157,9 @@ const CRITICAL: [str; 5] = [
 const SAVE: [str; 5] = ["спасбросок", "death save", "Todesrettung", "salvación", "sauvegarde"]
 const RISES: [str; 5] = ["встаёт!", "gets up!", "steht auf!", "¡se levanta!", "se relève !"]
 const DIES: [str; 5] = ["погибает", "dies", "stirbt", "muere", "meurt"]
-const STABLE: [str; 5] = ["стабилен", "is stable", "stabil", "estable", "stable"]
-const BAD_ATTACK: [str; 5] = ["Атакует монстр в свой ход: выберите цель", "A monster attacks on its turn: pick a target", "Monster greifen in ihrem Zug an: Ziel wählen", "El monstruo ataca en su turno: elige objetivo", "Un monstre attaque à son tour : choisir la cible"]
-const BAD_SAVE: [str; 5] = ["Спасбросок только у павшего героя", "Death saves are for a fallen hero", "Nur für gefallene Helden", "Solo para un héroe caído", "Réservé à un héros à terre"]
+const STABLE: [str; 5] = ["состояние стабильно", "is stable", "stabil", "estable", "stable"]
+const BAD_ATTACK: [str; 5] = ["Монстр атакует в свой ход: выберите цель", "A monster attacks on its turn: pick a target", "Monster greifen in ihrem Zug an: Ziel wählen", "El monstruo ataca en su turno: elige objetivo", "Un monstre attaque à son tour : choisir la cible"]
+const BAD_SAVE: [str; 5] = ["Спасбросок делает только павший герой", "Death saves are for a fallen hero", "Nur für gefallene Helden", "Solo para un héroe caído", "Réservé à un héros à terre"]
 const BAR: [str; 5] = [
     "n ход  f атака  d урон  h лечить  u отмена  j журнал  ? все команды",
     "n next  f attack  d damage  h heal  u undo  j log  ? all commands",
@@ -193,10 +193,10 @@ const HELP: [[str; 18]; 5] = [
         "n следующий ход",
         "f монстр, чей сейчас ход, атакует выбранного",
         "s спасбросок от смерти для павшего героя",
-        "d урон числом или броском: 7, 2d6+3",
+        "d урон числом или броском: 7, 2к6+3",
         "h лечение числом или броском",
         "a добавить: «гоблин 3» или «Лира 17 24 15»",
-        "x убрать участника, два нажатия",
+        "x убрать участника (нажать дважды)",
         "c состояния",
         "i исправить инициативу",
         "o заметка об участнике",
@@ -310,7 +310,7 @@ const FUMBLE: [str; 5] = [
     "1 naturel…",
 ]
 const DOWN_TURN: [str; 5] = [
-    "Ходящий повержен: нажмите n",
+    "Сейчас ход павшего: нажмите n",
     "Whoever has the turn is down: press n",
     "Wer am Zug ist, liegt: n drücken",
     "El del turno ha caído: pulsa n",
@@ -396,7 +396,7 @@ const ADVICE_SAVE: [str; 5] = [
     "héros à terre, s : sauvegarde",
 ]
 const ADVICE_DOWN: [str; 5] = [
-    "ходящий повержен, n: дальше",
+    "ход павшего, n: дальше",
     "they are down, n: next",
     "liegt am Boden, n: weiter",
     "ha caído, n: siguiente",
@@ -429,4 +429,25 @@ const BAD_COUNT: [str; 5] = [
     "1 bis 20 Monster auf einmal",
     "De 1 a 20 monstruos a la vez",
     "De 1 à 20 monstres à la fois",
+]
+
+/// Messages printed before the screen opens.
+const USAGE: [str; 5] = [
+    "использование: encounter [файл]\n\nВедёт бой, сохранённый в файле (по умолчанию encounter.json).\nФайл monsters.json читается из текущей папки.",
+    "usage: encounter [save-file]\n\nRuns the fight saved in save-file (default: encounter.json).\nReads monsters.json from the current directory.",
+    "Aufruf: encounter [Datei]\n\nFührt den in der Datei gespeicherten Kampf (Standard: encounter.json).\nmonsters.json wird aus dem aktuellen Ordner gelesen.",
+    "uso: encounter [archivo]\n\nDirige el combate guardado en el archivo (por defecto encounter.json).\nLee monsters.json de la carpeta actual.",
+    "usage : encounter [fichier]\n\nMène le combat enregistré dans le fichier (par défaut encounter.json).\nLit monsters.json dans le dossier courant.",
+]
+const CANNOT_READ: [str; 5] = [
+    "не удалось прочитать файл", "cannot read the file", "Datei nicht lesbar",
+    "no se puede leer el archivo", "impossible de lire le fichier",
+]
+const DAMAGED_FILE: [str; 5] = [
+    "файл повреждён", "the file is damaged", "Datei beschädigt", "archivo dañado", "fichier endommagé",
+]
+const BAD_TURN: [str; 5] = [
+    "ход указывает за пределы списка участников", "turn points past the last combatant",
+    "der Zug zeigt hinter den letzten Teilnehmer", "el turno apunta fuera de la lista",
+    "le tour dépasse la liste des participants",
 ]

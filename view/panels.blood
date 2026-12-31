@@ -33,7 +33,7 @@ fn plate(s: Session, monsters: bool, mut v: tui.View<Msg>) {
     let fact = "${ARMOR[s.lang]} ${c.armor}"
     if kind_of(s.monsters, c.name) is .Some(i) {
         let m = s.monsters[i].clone()
-        fact = "${fact}  ⚔+${m.attack} ${m.damage}"
+        fact = "${fact}  ⚔+${m.attack} ${notation(m.damage, s.lang)}"
     } else if c.hits == 0 {
         fact = "✓ ${pips(c.saves)}  ✗ ${pips(c.fails)}"
     }

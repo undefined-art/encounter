@@ -1,9 +1,22 @@
 namespace encounter
 
+/// The saved language, Russian when none was chosen.
+fn saved_language() -> u64 needs { std.sys.Fs } {
+    let chosen: Option<str> = try std.sys.Fs.read_text(LANGUAGE_FILE)
+    if chosen is .Some(code) { language(code.trim()) } else { 0 }
+}
+
+fn load_failure(error: LoadError, lang: u64) -> str {
+    match (error) {
+        .Unreadable { path } => "${path}: ${CANNOT_READ[lang]}",
+        .Damaged { path, detail } => "${path}: ${DAMAGED_FILE[lang]}\n${detail}",
+        .Turn { path } => "${path}: ${BAD_TURN[lang]}",
+    }
+}
+
 /// Applies the saved language and place.
 fn load_preferences(mut s: Session) needs { std.sys.Fs } {
-    let chosen: Option<str> = try std.sys.Fs.read_text(LANGUAGE_FILE)
-    if chosen is .Some(code) { s.lang = language(code.trim()) }
+    s.lang = saved_language()
     let place: Option<str> = try std.sys.Fs.read_text(PLACE_FILE)
     if place is .Some(text) { s.place = (number(text.trim(), PLACES.len().to_i64() - 1) ?? 0).to_u64() }
 }
