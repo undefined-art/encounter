@@ -1,6 +1,6 @@
 # encounter
 
-[![check](https://github.com/undefined-art/encounter/actions/workflows/check.yml/badge.svg)](https://github.com/undefined-art/encounter/actions/workflows/check.yml)
+[![CI](https://github.com/undefined-art/encounter/actions/workflows/ci.yml/badge.svg)](https://github.com/undefined-art/encounter/actions/workflows/ci.yml)
 
 Running a fight as a game master means juggling a lot at once: whose turn it is, who is at 3 hit points, who got knocked prone two rounds ago. encounter holds all of that for you, in your terminal, and makes it look like a 16-bit RPG while it's at it.
 
