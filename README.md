@@ -119,3 +119,7 @@ blood lint
 ## Credits
 
 Monster statistics and condition names come from the System Reference Document 5.1 (Wizards of the Coast LLC), licensed under [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/legalcode). This project is not affiliated with Wizards of the Coast.
+
+## License
+
+The code is under the [MIT License](LICENSE). The monster statistics and condition names listed under Credits keep their CC BY 4.0 license.
