@@ -1,0 +1,54 @@
+namespace encounter
+
+struct Line { tone: Tone, text: str }
+
+/// Breaks a message between words; the following lines are indented.
+fn wrap(text: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let used: u64 = 0
+    for part in text.split(" ") {
+        let length = columns(part)
+        if used > 0 && used + 1 + length > width {
+            out.push(line.clone())
+            line = " "
+            used = 1
+        }
+        if used > 0 {
+            line.push(" ")
+            used = used + 1
+        }
+        // A word longer than the line is broken where the line ends.
+        for c in part.chars() {
+            if used >= width {
+                out.push(line.clone())
+                line = "  "
+                used = 2
+            }
+            std.text.push_char(mut line, c)
+            used = used + 1
+        }
+    }
+    out.push(line)
+    out
+}
+
+/// The whole log as screen lines of `width` columns, oldest first.
+fn journal_lines(s: Session, width: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let held = std.num.min(held_back(s), s.log.len())
+    for i in 0..s.log.len() - held {
+        let entry = s.log[i].clone()
+        for text in wrap(render(s, entry.parts), width) {
+            out.push(Line { tone: entry.tone, text: text.clone() })
+        }
+    }
+    out
+}
+
+/// Screen columns a text takes; every character used here is one column wide.
+fn columns(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n = n + 1 }
+    n
+}

@@ -1,0 +1,204 @@
+namespace encounter
+
+/// Applies the typed line. Returns whether the encounter changed.
+fn submit(mut s: Session) -> bool {
+    let line = s.input.trim()
+    let lang = s.lang
+    if s.mode == .Add {
+        match (add(mut s.encounter, s.monsters, line, lang, mut s.rng)) {
+            .Ok(at) => {
+                s.selected = at
+                s.moving = animation(.Appear, s.encounter.combatants[at].name, 0, 0)
+                note(mut s, .Info, [named(s.encounter.combatants[at].name), raw(": "), word(JOINS)])
+                return true
+            },
+            .Err(reason) => {
+                s.warning = [refusal(reason)]
+                return false
+            },
+        }
+    }
+    let at = s.selected
+    if s.mode == .Note {
+        s.encounter.combatants[at].note = line.clone()
+        return true
+    }
+    if s.mode == .Initiative {
+        let .Some(value) = number(line, 100) else {
+            s.warning = [word(BAD_INITIATIVE)]
+            return false
+        }
+        s.selected = reorder(mut s.encounter, at, value)
+        return true
+    }
+    let .Some(dice) = parse_dice(line) else {
+        s.warning = [word(BAD_ROLL)]
+        return false
+    }
+    let total = roll(dice, mut s.rng)
+    if s.mode == .Roll {
+        note(mut s, .Info, [raw("${line} = ${total}")])
+        s.moving = animation(.Roll, "", 0, total)
+        s.moving.die = Option.Some { value: Cast { face: total, look: 'u', hidden: 1 } }
+        s.mode = .Browse
+        return false
+    }
+    if s.mode == .Damage {
+        if total > 0 {
+            note(mut s, .Hurt, [named(s.encounter.combatants[at].name), raw(": "), word(TAKES), raw(" ${total}")])
+        }
+        wound(mut s, at, total)
+    } else { mend(mut s, at, total) }
+    true
+}
+
+/// Takes the hit points away and logs whoever that brings down.
+fn wound(mut s: Session, at: u64, amount: i64) {
+    let name = s.encounter.combatants[at].name.clone()
+    let before = s.encounter.combatants[at].hits
+    let won = victory(s.encounter, s.monsters)
+    s.moving = animation(.Hurt, name, before, amount)
+    if amount == 0 { return }
+    change_hits(mut s.encounter.combatants[at], -amount)
+    if before > 0 && s.encounter.combatants[at].hits == 0 { note(mut s, .Hurt, [named(name), raw(" "), word(FALLS)]) }
+    if !won && victory(s.encounter, s.monsters) {
+        let earned = experience(s.encounter, s.monsters)
+        note(mut s, .Turn, [word(VICTORY), raw(" "), word(XP), raw(" ${earned}")])
+    }
+}
+
+fn mend(mut s: Session, at: u64, amount: i64) {
+    let name = s.encounter.combatants[at].name.clone()
+    s.moving = animation(.Heal, name, s.encounter.combatants[at].hits, amount)
+    change_hits(mut s.encounter.combatants[at], amount)
+    note(mut s, .Heal, [named(name), raw(": "), word(HEALS), raw(" ${amount}")])
+}
+
+/// The monster whose turn it is attacks the selected combatant.
+fn attack(mut s: Session) -> Effect {
+    let attacker = s.encounter.combatants[s.encounter.turn].clone()
+    let target = s.encounter.combatants[s.selected].clone()
+    if s.encounter.round > 0 && attacker.hits == 0 {
+        s.warning = [word(DOWN_TURN)]
+        return .Redraw
+    }
+    if s.encounter.round > 0 && !is_monster(s.monsters, attacker.name) {
+        s.warning = [word(HERO_ROLLS)]
+        return .Redraw
+    }
+    if s.encounter.round == 0 || s.selected == s.encounter.turn {
+        s.warning = [word(BAD_ATTACK)]
+        return .Redraw
+    }
+    let .Some(kind) = kind_of(s.monsters, attacker.name) else { return .Redraw }
+    let monster = s.monsters[kind].clone()
+    let .Some(blow) = strike(monster, target.armor, mut s.rng) else {
+        s.warning = [raw("monsters.json: ${monster.damage}?")]
+        return .Redraw
+    }
+    let outcome = if blow.critical {
+        word(CRITICAL)
+    } else if blow.hit {
+        word(HIT)
+    } else if blow.die == 1 {
+        word(FUMBLE)
+    } else {
+        word(MISS)
+    }
+    let parts: Vec<Part> = [named(attacker.name), raw(" → "), named(target.name), raw(": ${blow.die}+${monster.attack} = ${blow.total}, "), outcome]
+    if blow.hit { parts.push(raw(", -${blow.damage}")) }
+    let before = s.written
+    note(mut s, if blow.hit { Tone.Hurt } else { Tone.Info }, move parts)
+    let look: u8 = if blow.critical { 'y' } else if blow.hit { 'g' } else if blow.die == 1 { 'r' } else { 'm' }
+    let face = blow.die.to_i64()
+    if !blow.hit {
+        s.moving = animation(.Roll, "", 0, face)
+        s.moving.die = Option.Some { value: Cast { face, look, hidden: 1 } }
+        return .Redraw
+    }
+    wound(mut s, s.selected, blow.damage)
+    s.moving.die = Option.Some { value: Cast { face, look, hidden: s.written - before } }
+    // A critical hit on a fallen hero is two failures.
+    if blow.critical && target.hits == 0 { change_hits(mut s.encounter.combatants[s.selected], -1) }
+    .Save
+}
+
+/// Rolls a death save for the selected hero.
+fn save_roll(mut s: Session) -> Effect {
+    let c = s.encounter.combatants[s.selected].clone()
+    if c.hits > 0 || is_monster(s.monsters, c.name) || c.saves >= 3 || c.fails >= 3 {
+        s.warning = [word(BAD_SAVE)]
+        return .Redraw
+    }
+    let die = s.rng.below(20) + 1
+    death_save(mut s.encounter.combatants[s.selected], die)
+    let after = s.encounter.combatants[s.selected].clone()
+    let parts: Vec<Part> = [named(c.name), raw(": "), word(SAVE), raw(" ${die}")]
+    let tone = Tone.Info
+    if after.hits > 0 {
+        tone = .Heal
+        parts.push(raw(" — "))
+        parts.push(word(RISES))
+    } else if after.fails >= 3 {
+        tone = .Hurt
+        parts.push(raw(" — "))
+        parts.push(word(DIES))
+    } else if after.saves >= 3 {
+        tone = .Heal
+        parts.push(raw(" — "))
+        parts.push(word(STABLE))
+    }
+    note(mut s, tone, move parts)
+    let face = die.to_i64()
+    let look: u8 = if die == 20 { 'y' } else if die >= 10 { 'g' } else { 'r' }
+    s.moving = animation(.Roll, "", 0, face)
+    s.moving.die = Option.Some { value: Cast { face, look, hidden: 1 } }
+    .Save
+}
+
+/// Clears the monsters off the table and keeps the heroes as they are.
+fn end_fight(mut s: Session) -> Effect {
+    let heroes: Vec<Combatant> = []
+    for c in s.encounter.combatants {
+        if is_monster(s.monsters, c.name) {
+            s.encounter.xp = s.encounter.xp + bounty(s.monsters, c)
+        } else {
+            heroes.push(c.clone())
+        }
+    }
+    s.encounter.combatants = heroes
+    s.encounter.round = 0
+    s.encounter.turn = 0
+    s.selected = 0
+    s.moving = animation(.Still, "", 0, 0)
+    let earned = s.encounter.xp
+    note(mut s, .Turn, [word(FIGHT_OVER), raw(" "), word(XP), raw(" ${earned}")])
+    .Save
+}
+
+fn undo(mut s: Session) -> Effect {
+    s.armed = 0
+    if s.history.len() == 0 {
+        s.warning = [word(NOTHING_UNDONE)]
+        return .Redraw
+    }
+    s.encounter = s.history[s.history.len() - 1].clone()
+    let kept: Vec<Encounter> = []
+    for i in 0..s.history.len() - 1 { kept.push(s.history[i].clone()) }
+    s.history = kept
+    if s.selected >= s.encounter.combatants.len() { s.selected = s.encounter.turn }
+    s.moving = animation(.Still, "", 0, 0)
+    note(mut s, .Warn, [word(UNDONE)])
+    .Save
+}
+
+fn refusal(reason: AddError) -> Part {
+    match (reason) {
+        .Line => word(BAD_LINE),
+        .Hits => word(BAD_HITS),
+        .Name => word(BAD_NAME),
+        .Count => word(BAD_COUNT),
+        .Unknown => word(BAD_MONSTER),
+        .Roll { text } => raw("monsters.json: ${text}?"),
+    }
+}

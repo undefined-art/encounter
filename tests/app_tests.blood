@@ -1,0 +1,171 @@
+namespace encounter
+
+test "a fight is run from the keyboard in either layout" {
+    let s = session("x.json", empty(), bestiary(), 3)
+    press(mut s, 'ф')
+    assert enter(mut s, "Лира 17 24 15") == .Save
+    assert screen(s).contains("Лира")
+    assert press(mut s, 'т') == .Save
+    assert screen(s).contains("Раунд 1. Ходит Лира")
+    press(mut s, 'd')
+    enter(mut s, "100")
+    assert s.encounter.combatants[0].hits == 0
+    press(mut s, 'h')
+    enter(mut s, "5")
+    assert s.encounter.combatants[0].hits == 5
+    press(mut s, 'c')
+    assert press(mut s, ' ') == .Save
+    press(mut s, terminal.KEY_ESCAPE)
+    assert screen(s).contains("Без сознания")
+    assert press(mut s, 'x') == .Redraw
+    assert press(mut s, 'x') == .Save
+    assert s.encounter.combatants.len() == 0 && s.encounter.round == 0
+}
+
+test "a rejected line stays for correction" {
+    let s = session("x.json", empty(), bestiary(), 4)
+    press(mut s, 'a')
+    assert enter(mut s, "дракон") == .Redraw
+    assert s.mode == .Add && s.input == "дракон"
+    press(mut s, terminal.KEY_BACKSPACE)
+    assert s.input == "драко"
+}
+
+test "l changes the language and the title screen waits for a key" {
+    let s = session("x.json", empty(), bestiary(), 6)
+    s.mode = .Title
+    assert press(mut s, 'д') == .Language
+    assert s.lang == 1 && s.mode == .Title
+    assert press(mut s, 'z') == .Redraw
+    assert s.mode == .Browse
+    assert screen(s).contains(NOBODY[1])
+}
+
+test "the first round opens with a call for initiative" {
+    let s = session("x.json", empty(), bestiary(), 14)
+    insert(mut s.encounter, fighter("Лира", 17))
+    press(mut s, 'n')
+    assert screen(s).contains("Бросьте инициативу!")
+    press(mut s, 'n')
+    assert !render(s, s.log[s.log.len() - 1].parts).contains("Бросьте")
+}
+
+test "a change of language reaches the log and the monsters' names" {
+    let s = session("x.json", empty(), bestiary(), 15)
+    press(mut s, 'a')
+    enter(mut s, "гоблин")
+    assert screen(s).contains("Гоблин 1: вступает в бой")
+    s.lang = 1
+    let shown_now = screen(s)
+    assert shown_now.contains("Goblin 1: joins the fight") && !shown_now.contains("Гоблин")
+    assert s.encounter.combatants[0].name == "Гоблин 1"
+    press(mut s, 'a')
+    enter(mut s, "goblin")
+    assert s.encounter.combatants[s.selected].name == "Goblin 2"
+}
+
+test "a refused key explains itself once and stays out of the log" {
+    let s = session("x.json", empty(), bestiary(), 16)
+    insert(mut s.encounter, fighter("Лира", 17))
+    press(mut s, 'f')
+    assert screen(s).contains(BAD_ATTACK[0]) && s.log.len() == 0
+    press(mut s, terminal.KEY_DOWN)
+    assert !screen(s).contains(BAD_ATTACK[0])
+}
+
+test "the journal keeps every message, wraps it and scrolls" {
+    let s = session("x.json", empty(), bestiary(), 17)
+    insert(mut s.encounter, fighter("Торгрим Железнобородый из Подгорья", 17))
+    for i in 0..30u64 {
+        press(mut s, 'r')
+        enter(mut s, "${i + 100}")
+    }
+    press(mut s, 'd')
+    enter(mut s, "1")
+    // Nothing is cut off in the narrow panel: long messages continue on the next line.
+    let panel = ""
+    for line in journal_lines(s, 31) {
+        assert columns(line.text) <= 31
+        panel = "${panel}${line.text.trim()} "
+    }
+    assert panel.contains("Железнобородый из Подгорья: получает урон 1")
+    press(mut s, 'о')
+    assert s.mode == .Journal
+    assert screen(s).contains("129 = 129") && !screen(s).contains("100 = 100")
+    press(mut s, terminal.KEY_LEFT)
+    assert screen(s).contains("100 = 100")
+    press(mut s, terminal.KEY_ESCAPE)
+    assert s.mode == .Browse
+}
+
+test "random keys never trap and the fight stays consistent" {
+    provide { std.sys.Host } {
+        let assert .Ok(monsters) = read_json<Vec<Monster>>("monsters.json")
+        let keys: Vec<u32> = []
+        for c in "adhxncioqrlbfsjue?0123456789 +кфвтщ".chars() {
+            let code: u32 = c
+            if code != 'q' && code != 'й' { keys.push(code) }
+        }
+        for code in [terminal.KEY_ENTER, terminal.KEY_ENTER, terminal.KEY_ESCAPE, terminal.KEY_BACKSPACE,
+            terminal.KEY_UP, terminal.KEY_DOWN, terminal.KEY_LEFT, terminal.KEY_RIGHT] {
+            keys.push(code)
+        }
+        let s = session("x.json", empty(), move monsters, 22)
+        let rng = std.rand.seeded(23)
+        let now: u64 = 1000000000
+        for i in 0..6000u64 {
+            // Every so often a real combatant arrives, so there is a fight to run.
+            if i % 150 == 0 && s.encounter.combatants.len() < 8 {
+                s.mode = .Browse
+                press(mut s, 'a')
+                enter(mut s, if i % 300 == 0 { "goblin 2" } else { "Lyra${i} 12 9 14" })
+            }
+            press(mut s, keys[rng.below(keys.len())])
+            now = now + 90000000
+            tick(mut s, now)
+            if i % 7 == 0 { let _ = screen(s) }
+            let e = s.encounter
+            if e.combatants.len() > 0 && (e.turn >= e.combatants.len() || s.selected >= e.combatants.len()) { assert i == 999999 }
+            for c in e.combatants {
+                if c.hits < 0 || c.hits > c.max_hits || c.saves > 3 || c.fails > 3 { assert i == 999999 }
+            }
+        }
+    }
+}
+
+test "u takes back a mistake, also after a confirmation key" {
+    let s = session("x.json", empty(), bestiary(), 24)
+    insert(mut s.encounter, fighter("Лира", 17))
+    press(mut s, 'd')
+    enter(mut s, "100")
+    assert s.encounter.combatants[0].hits == 0
+    assert press(mut s, 'г') == .Save
+    assert s.encounter.combatants[0].hits == 10
+    press(mut s, 'x')
+    assert press(mut s, 'x') == .Save
+    assert press(mut s, 'u') == .Save
+    assert s.encounter.combatants.len() == 1
+    assert press(mut s, 'u') == .Redraw
+    assert screen(s).contains(NOTHING_UNDONE[0])
+}
+
+test "ending the fight keeps the heroes and the experience" {
+    let s = session("x.json", empty(), bestiary(), 25)
+    insert(mut s.encounter, fighter("Goblin 1", 20))
+    insert(mut s.encounter, fighter("Лира", 10))
+    press(mut s, 'n')
+    change_hits(mut s.encounter.combatants[0], -10)
+    assert screen(s).contains(ADVICE_END[0])
+    press(mut s, 'x')
+    assert press(mut s, 'e') == .Redraw
+    assert press(mut s, 'у') == .Save
+    assert s.encounter.combatants.len() == 1 && s.encounter.round == 0 && s.encounter.xp == 50
+}
+
+test "the question mark opens the help and any key closes it" {
+    let s = session("x.json", empty(), bestiary(), 12)
+    press(mut s, '?')
+    assert s.mode == .Help && screen(s).contains("спасбросок от смерти")
+    press(mut s, 'z')
+    assert s.mode == .Browse
+}

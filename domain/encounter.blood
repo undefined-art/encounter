@@ -1,0 +1,123 @@
+namespace encounter
+
+@derive(std.Json)
+pub struct Combatant {
+    name: str,
+    initiative: i64,
+    hits: i64,
+    max_hits: i64,
+    armor: i64,
+    conditions: Vec<str>,
+    note: str,
+    /// Death saving throws of a hero at zero hit points. Three of a kind decide.
+    @std.Json(default)
+    saves: u64,
+    @std.Json(default)
+    fails: u64,
+}
+
+/// The fight as it is saved. `combatants` stays in initiative order; round 0 means not started.
+@derive(std.Json)
+pub struct Encounter {
+    round: u64,
+    turn: u64,
+    combatants: Vec<Combatant>,
+    /// Experience of defeated monsters already removed from the list.
+    @std.Json(default)
+    xp: u64,
+}
+
+fn empty() -> Encounter { Encounter { round: 0, turn: 0, combatants: [], xp: 0 } }
+
+/// Puts `c` after everyone with the same or higher initiative and returns its position. The turn
+/// stays with whoever had it.
+fn insert(mut e: Encounter, move c: Combatant) -> u64 {
+    let at: u64 = 0
+    while at < e.combatants.len() && e.combatants[at].initiative >= c.initiative { at = at + 1 }
+    if e.round > 0 && at <= e.turn && e.combatants.len() > 0 { e.turn = e.turn + 1 }
+    let next: Vec<Combatant> = []
+    for i in 0..at { next.push(e.combatants[i].clone()) }
+    next.push(c)
+    for i in at..e.combatants.len() { next.push(e.combatants[i].clone()) }
+    e.combatants = next
+    at
+}
+
+fn remove(mut e: Encounter, at: u64) -> Combatant {
+    let gone = e.combatants[at].clone()
+    let kept: Vec<Combatant> = []
+    for i in 0..e.combatants.len() {
+        if i != at { kept.push(e.combatants[i].clone()) }
+    }
+    e.combatants = kept
+    if at < e.turn { e.turn = e.turn - 1 }
+    if e.combatants.len() == 0 {
+        e.round = 0
+        e.turn = 0
+    } else if e.turn >= e.combatants.len() {
+        e.turn = 0
+        e.round = e.round + 1
+    }
+    gone
+}
+
+fn next_turn(mut e: Encounter, monsters: Vec<Monster>) {
+    let .Some(at) = next_actor(e, monsters) else { return }
+    // Going back to an earlier or the same place means the order has wrapped.
+    if e.round == 0 {
+        e.round = 1
+    } else if at <= e.turn {
+        e.round = e.round + 1
+    }
+    e.turn = at
+}
+
+/// Moves a combatant to a new initiative and returns the new position. Whoever had the turn keeps
+/// it, and no round passes.
+fn reorder(mut e: Encounter, at: u64, initiative: i64) -> u64 {
+    let acting = at == e.turn
+    let round = e.round
+    let moved = remove(mut e, at)
+    moved.initiative = initiative
+    // The acting one leaves the list for a moment; its turn is restored below.
+    let to = insert(mut e, move moved)
+    e.round = round
+    if acting { e.turn = to }
+    to
+}
+
+/// Positive `amount` heals, negative wounds. Hit points stay between zero and the maximum.
+/// A hero hit while down fails a death save; any change of standing starts the saves over.
+fn change_hits(mut c: Combatant, amount: i64) {
+    let before = c.hits
+    c.hits = std.num.clamp(c.hits + amount, 0, c.max_hits)
+    if before == 0 && amount < 0 {
+        c.fails = std.num.min(c.fails + 1, 3)
+        // A stable hero who is hurt starts dying again.
+        if c.saves >= 3 { c.saves = 0 }
+    } else if before == 0 && c.hits > 0 || before > 0 && c.hits == 0 {
+        c.saves = 0
+        c.fails = 0
+    }
+}
+
+/// Applies one death saving throw: 20 gets up with 1 hit point, 1 counts as two failures.
+fn death_save(mut c: Combatant, die: u64) {
+    if die == 20 {
+        change_hits(mut c, 1)
+    } else if die >= 10 {
+        c.saves = c.saves + 1
+    } else {
+        c.fails = std.num.min(c.fails + (if die == 1 { 2 } else { 1 }), 3)
+    }
+}
+
+fn toggle_condition(mut c: Combatant, condition: str) {
+    let kept: Vec<str> = []
+    let found = false
+    for name in c.conditions {
+        if name == condition { found = true } else { kept.push(name.clone()) }
+    }
+    if !found { kept.push(condition.clone()) }
+    c.conditions = kept
+}

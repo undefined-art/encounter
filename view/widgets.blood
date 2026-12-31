@@ -1,0 +1,45 @@
+namespace encounter
+
+/// One table cell; a selected row gets a background.
+priv fn cell(mut v: tui.View<Msg>, text: str, width: u16, color: u32, picked: bool) {
+    let background = paint(if picked { PICK } else { NIGHT })
+    v.text_untrusted(text, .{ width: .fixed(width), foreground: paint(color), background })
+}
+
+/// A health bar of `width` cells. Anyone still standing keeps at least one.
+fn bar(hits: i64, max_hits: i64, width: u64) -> str {
+    let filled = if max_hits > 0 { (hits.to_u64() * width + max_hits.to_u64() - 1) / max_hits.to_u64() } else { 0 }
+    let out = ""
+    for i in 0..width {
+        out.push(if i < filled { "■" } else { "·" })
+    }
+    out
+}
+
+/// Three marks, filled up to `count`.
+fn pips(count: u64) -> str {
+    let out = ""
+    for i in 0..3u64 {
+        out.push(if i < count { "●" } else { "○" })
+    }
+    out
+}
+
+/// A framed window, as the games of the era drew them.
+fn window(width: u16, height: u64) -> tui.Box {
+    tui.Box { border: .Double, border_color: paint(SHADOW), width: .fixed(width), height: .fixed(height.to_u16()) }
+}
+
+/// A line of "key label" pairs separated by two spaces, with the keys picked out.
+fn hints(text: str, mut v: tui.View<Msg>) {
+    v.rich(.{ width: .Fill }) { mut v =>
+        v.span(" ", .{})
+        for part in text.split("  ") {
+            let words = part.split(" ")
+            v.span(words[0], .{ foreground: paint(BRASS), bold: true })
+            let rest = ""
+            for i in 1..words.len() { rest = "${rest} ${words[i]}" }
+            v.span("${rest}  ", .{ foreground: paint(SLATE) })
+        }
+    }
+}

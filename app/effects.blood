@@ -1,0 +1,37 @@
+namespace encounter
+
+/// Applies the saved language and place.
+fn load_preferences(mut s: Session) needs { std.sys.Fs } {
+    let chosen: Option<str> = try std.sys.Fs.read_text(LANGUAGE_FILE)
+    if chosen is .Some(code) { s.lang = language(code.trim()) }
+    let place: Option<str> = try std.sys.Fs.read_text(PLACE_FILE)
+    if place is .Some(text) { s.place = (number(text.trim(), PLACES.len().to_i64() - 1) ?? 0).to_u64() }
+}
+
+/// Writes to disk what a key press asked for and says what the terminal must do.
+fn perform(mut s: Session, effect: Effect) -> tui.Action needs { std.sys.Fs } {
+    match (effect) {
+        .None => .None,
+        .Redraw => .Redraw,
+        .Quit => .Quit,
+        .Language => {
+            let written = try std.sys.write_text(LANGUAGE_FILE, CODES[s.lang])
+            if !written.is_ok() { warn_unsaved(mut s, LANGUAGE_FILE) }
+            .Redraw
+        },
+        .Place => {
+            let written = try std.sys.write_text(PLACE_FILE, "${s.place}")
+            if !written.is_ok() { warn_unsaved(mut s, PLACE_FILE) }
+            .Redraw
+        },
+        .Save => {
+            let written = try save(s.path, s.encounter)
+            if !written.is_ok() { warn_unsaved(mut s, s.path) }
+            .Redraw
+        },
+    }
+}
+
+fn warn_unsaved(mut s: Session, path: str) {
+    s.warning = [word(NOT_SAVED), raw(": "), raw(path)]
+}

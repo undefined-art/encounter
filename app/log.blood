@@ -1,0 +1,57 @@
+namespace encounter
+
+/// How a log line is coloured.
+@derive(std.Eq, Copy)
+pub enum Tone { Info, Turn, Hurt, Heal, Warn }
+
+/// A piece of a message. Words and names are put into the current language when drawn, so the log
+/// follows a change of language.
+pub enum Part {
+    Word { text: [str; 5] },
+    Name { name: str },
+    Raw { text: str },
+}
+
+pub struct Entry { tone: Tone, parts: Vec<Part> }
+
+/// Messages kept in the journal.
+const JOURNAL: u64 = 200
+
+fn word(text: [str; 5]) -> Part { .Word { text: text.clone() } }
+
+fn named(name: str) -> Part { .Name { name: name.clone() } }
+
+fn raw(text: str) -> Part { .Raw { text: text.clone() } }
+
+/// Appends one message to the log.
+fn note(mut s: Session, tone: Tone, move parts: Vec<Part>) {
+    let kept: Vec<Entry> = []
+    let first = if s.log.len() >= JOURNAL { s.log.len() - JOURNAL + 1 } else { 0 }
+    for i in first..s.log.len() { kept.push(s.log[i].clone()) }
+    kept.push(Entry { tone, parts })
+    s.log = kept
+    s.written = s.written + 1
+}
+
+/// A monster's name in the current language, keeping its number; anyone else as typed.
+fn shown(s: Session, name: str) -> str {
+    let .Some(kind) = kind_of(s.monsters, name) else { return name.clone() }
+    let title = monster_name(s.monsters[kind], s.lang)
+    let words = name.split(" ")
+    let used = words.len()
+    if used >= 2 && number(words[used - 1], 100000) is .Some(_) { return "${title} ${words[used - 1]}" }
+    title
+}
+
+fn render(s: Session, parts: Vec<Part>) -> str {
+    let out = ""
+    for part in parts {
+        let piece = match (part) {
+            .Word { text } => text[s.lang].clone(),
+            .Name { name } => shown(s, name),
+            .Raw { text } => text.clone(),
+        }
+        out = "${out}${piece}"
+    }
+    out
+}

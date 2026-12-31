@@ -1,0 +1,5 @@
+namespace encounter
+
+const LANGUAGE_FILE: str = "language.txt"
+
+const PLACE_FILE: str = "place.txt"

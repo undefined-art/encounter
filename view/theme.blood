@@ -1,0 +1,44 @@
+namespace encounter
+
+// The interface takes its colours from the same palette as the pixel art.
+const NIGHT: u32 = 0x1b1830
+
+const PICK: u32 = 0x2f2b4d
+
+const BONE: u32 = 0xf4ecd4
+
+const SLATE: u32 = 0x98a0b8
+
+const SHADOW: u32 = 0x565d7a
+
+const BRASS: u32 = 0xefbc50
+
+const STEEL: u32 = 0x72bce2
+
+const BLOOD: u32 = 0xe0645a
+
+const MOSS: u32 = 0x86bc5c
+
+fn paint(rgb: u32) -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(rgb) }
+
+/// The colour of a pixel letter, or the night for anything else.
+fn ink(code: u8) -> u32 {
+    for i in 0..INKS.len() {
+        if INKS.byte(i) == code { return RGB[i] }
+    }
+    NIGHT
+}
+
+fn tone_color(tone: Tone) -> u32 {
+    match (tone) {
+        .Info => BONE,
+        .Turn => BRASS,
+        .Hurt => BLOOD,
+        .Heal => MOSS,
+        .Warn => STEEL,
+    }
+}
+
+fn health_color(hits: i64, max_hits: i64) -> u32 {
+    if hits * 2 > max_hits { MOSS } else if hits * 4 > max_hits { BRASS } else { BLOOD }
+}

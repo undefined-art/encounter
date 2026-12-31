@@ -1,0 +1,183 @@
+namespace encounter
+
+test "every language fits an 80 by 24 terminal" {
+    provide { std.sys.Host } {
+        let assert .Ok(monsters) = read_json<Vec<Monster>>("monsters.json")
+        let s = session("x.json", empty(), move monsters, 5)
+        press(mut s, 'a')
+        enter(mut s, "owlbear 12")
+        for lang in 0..5u64 {
+            s.lang = lang
+            for mode in [Mode.Title, Mode.Browse, Mode.Add, Mode.Conditions, Mode.Help, Mode.Journal] {
+                s.mode = mode
+                s.input = ""
+                let shown = screen(s)
+                assert !shown.contains("…")
+                if mode == .Browse { {
+                    let parts = BAR[lang].split("  ")
+                    assert shown.contains(parts[parts.len() - 1])
+                } }
+                if mode == .Add { assert shown.contains(HINT_PROMPT[lang]) }
+                if mode == .Conditions { assert shown.contains(HINT_CONDITIONS[lang]) }
+                if mode == .Title { assert shown.contains(PRESS_KEY[lang]) }
+                if mode == .Help { assert shown.contains(HELP_CLOSE[lang]) }
+            }
+        }
+    }
+}
+
+test "the screen sits in the middle of a larger window" {
+    let s = session("x.json", empty(), bestiary(), 7)
+    let app = tui.TestApp.new<Msg>(120, 40)
+    app.draw { mut v => draw(s, mut v) }
+    // Forty rows: the sky grows by twelve, the rest is split above and below.
+    assert app.row(2).starts_with("                    ") && app.row(2).contains("Замок")
+    assert app.row(37).contains("n ход")
+}
+
+test "conditions and a note of the selected one are shown together" {
+    let s = session("x.json", empty(), bestiary(), 8)
+    let c = fighter("Лира", 17)
+    c.conditions = ["poisoned"]
+    c.note = "у двери"
+    insert(mut s.encounter, move c)
+    let shown = screen(s)
+    assert shown.contains("Отравлен") && shown.contains("Заметка: у двери")
+    assert shown.contains("10/10")
+}
+
+test "a hit is animated and then settles" {
+    let s = session("x.json", empty(), bestiary(), 9)
+    insert(mut s.encounter, fighter("Лира", 17))
+    press(mut s, 'd')
+    enter(mut s, "5")
+    tick(mut s, 1000000000)
+    assert screen(s).contains("-5")
+    assert shown_hits(s, s.encounter.combatants[0]) == 10
+    tick(mut s, 1500000000)
+    assert shown_hits(s, s.encounter.combatants[0]) == 8
+    tick(mut s, 2100000000)
+    assert !screen(s).contains("-5")
+    assert shown_hits(s, s.encounter.combatants[0]) == 5
+}
+
+test "b walks through every place and each one has its own backdrop" {
+    let s = session("x.json", empty(), bestiary(), 10)
+    insert(mut s.encounter, fighter("Лира", 17))
+    let seen: Vec<str> = []
+    for i in 0..6u64 {
+        assert s.place == i
+        assert screen(s).contains(PLACES[i][0])
+        let ground = SCENES[i][22].clone()
+        assert !seen.contains(ground)
+        seen.push(ground)
+        assert press(mut s, 'и') == .Place
+    }
+    assert s.place == 0
+}
+
+test "a monster's attack, conditions and note are all on screen" {
+    let s = session("x.json", empty(), bestiary(), 9)
+    let c = fighter("Гоблин 1", 17)
+    c.conditions = ["poisoned"]
+    c.note = "у двери"
+    insert(mut s.encounter, move c)
+    let shown = screen(s)
+    assert shown.contains("+4 1d6+2") && shown.contains("Отравлен") && shown.contains("Заметка: у двери")
+}
+
+test "each side shows the selected one and the other side whoever still stands" {
+    let s = session("x.json", empty(), bestiary(), 11)
+    insert(mut s.encounter, fighter("Goblin 1", 20))
+    insert(mut s.encounter, fighter("Goblin 2", 15))
+    insert(mut s.encounter, fighter("Лира", 10))
+    change_hits(mut s.encounter.combatants[0], -10)
+    s.selected = 2
+    assert on_stage(s, false) == .Some(2) && on_stage(s, true) == .Some(1)
+    s.selected = 0
+    assert on_stage(s, true) == .Some(0)
+}
+
+test "a window below 80 by 24 says so instead of drawing a broken screen" {
+    let s = session("x.json", empty(), bestiary(), 13)
+    let app = tui.TestApp.new<Msg>(60, 20)
+    app.draw { mut v => draw(s, mut v) }
+    assert app.text().contains("80×24")
+}
+
+test "an empty hero side says how to add one, in every language" {
+    let s = session("x.json", empty(), bestiary(), 18)
+    insert(mut s.encounter, fighter("Goblin 1", 17))
+    for lang in 0..5u64 {
+        s.lang = lang
+        assert screen(s).contains(HERO_EXAMPLE[lang]) && screen(s).contains(HERO_FIELDS[lang])
+    }
+    s.lang = 0
+    press(mut s, 'a')
+    enter(mut s, "Лира 17 24 15")
+    assert !screen(s).contains(HERO_EXAMPLE[0])
+}
+
+test "a thrown die hides its result until it lands, then the hit is taken" {
+    let s = session("x.json", empty(), bestiary(), 19)
+    insert(mut s.encounter, fighter("Goblin 1", 20))
+    insert(mut s.encounter, fighter("Лира", 10))
+    press(mut s, 'n')
+    press(mut s, terminal.KEY_DOWN)
+    // Throw until the goblin hits.
+    while s.encounter.combatants[1].hits == 10 { press(mut s, 'f') }
+    let left = s.encounter.combatants[1].hits
+    let message = render(s, s.log[s.log.len() - 1].parts)
+    tick(mut s, 1000000000)
+    assert airborne(s) && shown_hits(s, s.encounter.combatants[1]) == 10
+    assert screen(s).contains("10/10") && !screen(s).contains(message)
+    tick(mut s, 1900000000)
+    assert !airborne(s) && screen(s).contains(message)
+    tick(mut s, 3000000000)
+    assert shown_hits(s, s.encounter.combatants[1]) == left
+    tick(mut s, 3700000000)
+    assert thrown(s) is .None
+}
+
+test "every face of a roll is drawn at rest and in flight" {
+    let s = session("x.json", empty(), bestiary(), 20)
+    for line in ["1", "20", "100000"] {
+        press(mut s, 'r')
+        enter(mut s, line)
+        for now in [1000000000u64, 1300000000u64, 2000000000u64] {
+            tick(mut s, now)
+            assert screen(s).contains("▀")
+        }
+    }
+}
+
+test "every moment of a throw draws in the smallest window" {
+    let s = session("x.json", empty(), bestiary(), 21)
+    press(mut s, 'r')
+    enter(mut s, "20")
+    let at: u64 = 1000000000
+    for i in 0..110u64 {
+        tick(mut s, at + i * 25000000)
+        assert screen(s).contains("▀")
+    }
+}
+
+test "the screen always says what to do next, in every language" {
+    let s = session("x.json", empty(), bestiary(), 26)
+    insert(mut s.encounter, fighter("Goblin 1", 20))
+    insert(mut s.encounter, fighter("Лира", 10))
+    for lang in 0..5u64 {
+        s.lang = lang
+        s.encounter.round = 0
+        assert screen(s).contains(ADVICE_SETUP[lang])
+        let last = BAR_SETUP[lang].split("  ")
+        assert screen(s).contains(last[last.len() - 1])
+        s.encounter.round = 1
+        s.encounter.turn = 0
+        assert screen(s).contains(ADVICE_MONSTER[lang])
+        s.encounter.turn = 1
+        assert screen(s).contains(ADVICE_HERO[lang])
+        press(mut s, 'f')
+        assert screen(s).contains(HERO_ROLLS[lang])
+    }
+}

@@ -1,0 +1,124 @@
+namespace encounter
+
+test "dice are read in both notations and stay in range" {
+    assert parse_dice("7") == .Some(Dice { count: 0, sides: 0, bonus: 7 })
+    assert parse_dice("d20") == .Some(Dice { count: 1, sides: 20, bonus: 0 })
+    assert parse_dice("2к6+3") == .Some(Dice { count: 2, sides: 6, bonus: 3 })
+    assert parse_dice("2d6-2") == .Some(Dice { count: 2, sides: 6, bonus: -2 })
+    for bad in ["", "d", "2d0", "-5", "abc", "2d6+1+1", "1000d6"] {
+        assert parse_dice(bad).is_none()
+    }
+    let rng = std.rand.seeded(1)
+    let assert .Some(dice) = parse_dice("2d6+3")
+    for _ in 0..200 {
+        let total = roll(dice, mut rng)
+        assert total >= 5 && total <= 15
+    }
+}
+
+test "the turn stays with its owner when the order changes" {
+    let e = empty()
+    insert(mut e, fighter("b", 10))
+    insert(mut e, fighter("a", 20))
+    next_turn(mut e, bestiary())
+    next_turn(mut e, bestiary())
+    assert e.combatants[e.turn].name == "b"
+    insert(mut e, fighter("c", 30))
+    assert e.combatants[e.turn].name == "b"
+    remove(mut e, 0)
+    assert e.combatants[e.turn].name == "b"
+    remove(mut e, 1)
+    assert e.combatants[e.turn].name == "a" && e.round == 2
+}
+
+test "monsters are added by the start of their name and numbered" {
+    let e = empty()
+    let rng = std.rand.seeded(2)
+    assert add(mut e, bestiary(), "гоб 2", 0, mut rng).is_ok()
+    assert add(mut e, bestiary(), "гоблин", 0, mut rng).is_ok()
+    assert add(mut e, bestiary(), "Лира из леса 17 24 15", 0, mut rng).is_ok()
+    assert add(mut e, bestiary(), "дракон", 0, mut rng).is_err()
+    assert e.combatants.len() == 4
+    let names = ""
+    for c in e.combatants {
+        names = "${names}|${c.name}"
+        assert c.hits >= 1
+    }
+    assert names.contains("Гоблин 3") && names.contains("Лира из леса")
+    assert add(mut e, bestiary(), "goblin", 1, mut rng).is_ok()
+    assert portrait(bestiary(), "Goblin 1")[0] == "gob"
+    assert portrait(bestiary(), "Гоблин 3")[0] == "gob"
+    assert portrait(bestiary(), "Лира из леса").len() == 24
+}
+
+test "fallen monsters lose their turn and fallen heroes keep it to save" {
+    let e = empty()
+    insert(mut e, fighter("Goblin 1", 20))
+    insert(mut e, fighter("Lyra", 10))
+    insert(mut e, fighter("Goblin 2", 5))
+    change_hits(mut e.combatants[0], -10)
+    change_hits(mut e.combatants[1], -10)
+    next_turn(mut e, bestiary())
+    assert e.combatants[e.turn].name == "Lyra" && e.round == 1
+    next_turn(mut e, bestiary())
+    next_turn(mut e, bestiary())
+    assert e.combatants[e.turn].name == "Lyra" && e.round == 2
+}
+
+test "changing the initiative of the acting one keeps the turn and the round" {
+    let e = empty()
+    insert(mut e, fighter("a", 20))
+    insert(mut e, fighter("b", 10))
+    next_turn(mut e, bestiary())
+    next_turn(mut e, bestiary())
+    let at = reorder(mut e, 1, 30)
+    assert at == 0 && e.turn == 0 && e.round == 1 && e.combatants[0].name == "b"
+}
+
+test "death saves, a hit while down and getting up" {
+    let c = fighter("Lyra", 10)
+    change_hits(mut c, -10)
+    death_save(mut c, 12)
+    death_save(mut c, 1)
+    assert c.saves == 1 && c.fails == 2
+    change_hits(mut c, -3)
+    assert c.fails == 3
+    change_hits(mut c, 4)
+    assert c.hits == 4 && c.saves == 0 && c.fails == 0
+    change_hits(mut c, -4)
+    death_save(mut c, 20)
+    assert c.hits == 1
+}
+
+test "a strike hits by armor class and experience is counted once" {
+    let rng = std.rand.seeded(3)
+    for _ in 0..200 {
+        let assert .Some(blow) = strike(bestiary()[0], 15, mut rng)
+        assert blow.hit == (blow.die == 20 || (blow.die != 1 && blow.total >= 15))
+        assert blow.hit == (blow.damage > 0)
+        if blow.critical { assert blow.damage >= 4 && blow.damage <= 14 }
+    }
+    let e = empty()
+    insert(mut e, fighter("Goblin 1", 20))
+    assert !victory(e, bestiary())
+    change_hits(mut e.combatants[0], -10)
+    assert victory(e, bestiary()) && experience(e, bestiary()) == 50
+}
+
+test "zero monsters is refused and a save without the new fields still loads" {
+    let e = empty()
+    let rng = std.rand.seeded(4)
+    assert add(mut e, bestiary(), "goblin 0", 1, mut rng).is_err()
+    let old = "{\"round\":1,\"turn\":0,\"combatants\":[{\"name\":\"a\",\"initiative\":1,\"hits\":1,\"max_hits\":1,\"armor\":1,\"conditions\":[],\"note\":\"\"}]}"
+    let decoded = try std.json.decode<Encounter>(old)
+    let assert .Ok(loaded) = decoded
+    assert loaded.xp == 0 && loaded.combatants[0].fails == 0
+}
+
+test "a second hero of one name and too many monsters are refused with a reason" {
+    let e = empty()
+    let rng = std.rand.seeded(27)
+    assert add(mut e, bestiary(), "Лира 17 24 15", 0, mut rng).is_ok()
+    assert add(mut e, bestiary(), "Лира 3 4 5", 0, mut rng) == .Err(.Name)
+    assert add(mut e, bestiary(), "гоблин 25", 0, mut rng) == .Err(.Count)
+}

@@ -1,0 +1,145 @@
+namespace encounter
+
+/// One entry of monsters.json.
+@derive(std.Json)
+pub struct Monster {
+    /// One name per language, in the order of CODES.
+    names: Vec<str>,
+    armor: i64,
+    /// Hit points as a roll, for example "2d6".
+    hits: str,
+    dexterity: i64,
+    /// Added to d20 by the main attack.
+    attack: i64,
+    /// Damage of the main attack, for example "1d6+2".
+    damage: str,
+    xp: u64,
+    /// Pixel art, up to 24 rows of 22 letters from INKS.
+    art: Vec<str>,
+}
+
+fn is_monster(monsters: Vec<Monster>, name: str) -> bool { kind_of(monsters, name) is .Some(_) }
+
+/// The monster's name in `lang`, or its first name when the file has no translation.
+fn monster_name(m: Monster, lang: u64) -> str {
+    if lang < m.names.len() { m.names[lang].clone() } else if m.names.len() > 0 { m.names[0].clone() } else { "?" }
+}
+
+/// The monster with a name, in any language, that starts with `text`; an exact name first.
+fn find_monster(monsters: Vec<Monster>, text: str) -> Option<u64> {
+    let wanted = std.text.lower(text)
+    if wanted.len() == 0 { return Option.None }
+    for i in 0..monsters.len() {
+        for name in monsters[i].names {
+            if std.text.lower(name) == wanted { return Option.Some { value: i } }
+        }
+    }
+    for i in 0..monsters.len() {
+        for name in monsters[i].names {
+            if std.text.lower(name).starts_with(wanted) { return Option.Some { value: i } }
+        }
+    }
+    Option.None
+}
+
+/// The monster a combatant was made from: "Goblin 2" is a goblin, a hand typed name is nobody.
+fn kind_of(monsters: Vec<Monster>, name: str) -> Option<u64> {
+    let words = name.split(" ")
+    let used = words.len()
+    if used >= 2 && number(words[used - 1], 100000) is .Some(_) { used = used - 1 }
+    let kind = words[0].clone()
+    for w in 1..used { kind = "${kind} ${words[w]}" }
+    let wanted = std.text.lower(kind)
+    for i in 0..monsters.len() {
+        for known in monsters[i].names {
+            if std.text.lower(known) == wanted { return Option.Some { value: i } }
+        }
+    }
+    Option.None
+}
+
+/// The first free number for another creature of this kind.
+fn next_number(e: Encounter, kind: Monster) -> u64 {
+    let n: u64 = 1
+    while true {
+        let taken = false
+        for c in e.combatants {
+            for name in kind.names {
+                if c.name == "${name} ${n}" { taken = true }
+            }
+        }
+        if !taken { break }
+        n = n + 1
+    }
+    n
+}
+
+/// Why an input line added nobody.
+@derive(std.Eq)
+pub enum AddError {
+    Line,
+    Hits,
+    Name,
+    Count,
+    Unknown,
+    /// A hit point roll in monsters.json that cannot be read.
+    Roll { text: str },
+}
+
+/// Adds what one input line describes and returns the position of the last one added. Two forms:
+/// "goblin 3" takes monsters from the list, "Lyra 17 24 15" is a name, initiative, hit points and
+/// armor class typed by hand.
+fn add(mut e: Encounter, monsters: Vec<Monster>, line: str, lang: u64, mut rng: std.rand.Rng) -> Result<u64, AddError> {
+    let words: Vec<str> = []
+    for word in line.trim().split(" ") {
+        if word.len() > 0 { words.push(word.clone()) }
+    }
+    let n = words.len()
+    if n == 0 { return .Err(.Line) }
+    if n >= 4 {
+        let initiative = number(words[n - 3], 100)
+        let hits = number(words[n - 2], 100000)
+        let armor = number(words[n - 1], 100)
+        if initiative is .Some(i) && hits is .Some(h) && armor is .Some(a) {
+            if h == 0 { return .Err(.Hits) }
+            let name = words[0].clone()
+            for w in 1..n - 3 { name = "${name} ${words[w]}" }
+            for other in e.combatants {
+                if other.name == name { return .Err(.Name) }
+            }
+            let at = insert(mut e, Combatant {
+                name, initiative: i, hits: h, max_hits: h, armor: a, conditions: [], note: "", saves: 0, fails: 0,
+            })
+            return .Ok(at)
+        }
+    }
+    let count: i64 = 1
+    let used = n
+    if n >= 2 && number(words[n - 1], 20) is .Some(c) {
+        if c == 0 { return .Err(.Line) }
+        count = c
+        used = n - 1
+    }
+    if n >= 2 && used == n && number(words[n - 1], 100000) is .Some(_) { return .Err(.Count) }
+    let kind = words[0].clone()
+    for w in 1..used { kind = "${kind} ${words[w]}" }
+    let .Some(found) = find_monster(monsters, kind) else {
+        return .Err(.Unknown)
+    }
+    let monster = monsters[found].clone()
+    let .Some(dice) = parse_dice(monster.hits) else { return .Err(.Roll { text: monster.hits.clone() }) }
+    let modifier = monster.dexterity / 2 - 5
+    let title = monster_name(monster, lang)
+    let last: u64 = 0
+    for _ in 0..count {
+        let hits = std.num.max(roll(dice, mut rng), 1)
+        let initiative = rng.below(20).to_i64() + 1 + modifier
+        let number_of = next_number(e, monster)
+        last = insert(mut e, Combatant {
+            name: "${title} ${number_of}",
+            initiative, hits, max_hits: hits, armor: monster.armor, conditions: [], note: "",
+            saves: 0, fails: 0,
+        })
+    }
+    .Ok(last)
+}

@@ -1,0 +1,23 @@
+namespace encounter
+
+fn fighter(name: str, initiative: i64) -> Combatant {
+    Combatant { name: name.clone(), initiative, hits: 10, max_hits: 10, armor: 12, conditions: [], note: "", saves: 0, fails: 0 }
+}
+
+fn bestiary() -> Vec<Monster> {
+    [Monster { names: ["Гоблин", "Goblin"], armor: 15, hits: "2d6", dexterity: 14, attack: 4, damage: "1d6+2", xp: 50, art: ["gob"] }]
+}
+
+fn screen(s: Session) -> str {
+    let app = tui.TestApp.new<Msg>(80, 24)
+    app.draw { mut v => draw(s, mut v) }
+    app.text()
+}
+
+fn enter(mut s: Session, text: str) -> Effect {
+    for c in text.chars() {
+        let code: u32 = c
+        press(mut s, code)
+    }
+    press(mut s, terminal.KEY_ENTER)
+}

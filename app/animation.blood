@@ -1,0 +1,88 @@
+namespace encounter
+
+/// What is being animated.
+@derive(std.Eq, Copy)
+pub enum Motion { Still, Hurt, Heal, Appear, Roll }
+
+/// A thrown die: what it lands on and how that face is coloured.
+@derive(Copy)
+pub struct Cast {
+    face: i64,
+    /// A letter from INKS for the landed die: 'y' critical, 'g' success, 'r' failure, 'm' miss, or
+    /// 'u' for a plain roll.
+    look: u8,
+    /// Messages logged by this throw, kept back until the die lands.
+    hidden: u64,
+}
+
+pub struct Animation {
+    motion: Motion,
+    /// Whose card and row it plays on.
+    name: str,
+    /// Hit points before the change, and the size of the change.
+    from: i64,
+    amount: i64,
+    /// Nanoseconds; 0 until the first frame after the key press.
+    started: u64,
+    /// When set, the die is thrown first and the change waits for it.
+    die: Option<Cast>,
+}
+
+/// How long an animation lasts, in milliseconds.
+const MOTION_MS: u64 = 1000
+
+/// When a thrown die comes to rest, and when it leaves the scene.
+const LAND_MS: u64 = 900
+
+const SHOW_MS: u64 = 2600
+
+fn animation(motion: Motion, name: str, from: i64, amount: i64) -> Animation {
+    Animation { motion, name: name.clone(), from, amount, started: 0, die: Option.None }
+}
+
+/// Moves the clock to the frame about to be drawn.
+fn tick(mut s: Session, now: u64) {
+    s.now = now
+    if s.moving.motion != .Still && s.moving.started == 0 { s.moving.started = now }
+}
+
+/// Milliseconds since the running animation was first drawn.
+fn elapsed(s: Session) -> Option<u64> {
+    if s.moving.started == 0 || s.now < s.moving.started { return Option.None }
+    Option.Some { value: (s.now - s.moving.started) / 1000000 }
+}
+
+/// The die on the scene and how long it has been there.
+fn thrown(s: Session) -> Option<(Cast, u64)> {
+    let .Some(die) = s.moving.die else { return Option.None }
+    let .Some(age) = elapsed(s) else { return Option.None }
+    if age >= SHOW_MS { return Option.None }
+    Option.Some { value: (die, age) }
+}
+
+/// The die is still in the air, so its result must not show yet.
+fn airborne(s: Session) -> bool { thrown(s) is .Some((_, age)) && age < LAND_MS }
+
+/// Messages the journal holds back while the die is in the air.
+fn held_back(s: Session) -> u64 {
+    let .Some((die, age)) = thrown(s) else { return 0 }
+    if age < LAND_MS { die.hidden } else { 0 }
+}
+
+/// Milliseconds into the running animation, when it is `motion` and belongs to `name`.
+fn playing(s: Session, motion: Motion, name: str) -> Option<u64> {
+    if s.moving.motion != motion || s.moving.name != name { return Option.None }
+    let .Some(since) = elapsed(s) else { return Option.None }
+    let delay = if s.moving.die.is_some() { LAND_MS } else { 0 }
+    if since < delay || since - delay >= MOTION_MS { return Option.None }
+    Option.Some { value: since - delay }
+}
+
+/// The hit points the bar shows while it drains or fills.
+fn shown_hits(s: Session, c: Combatant) -> i64 {
+    // Nothing changes on screen before the die has landed.
+    if airborne(s) && s.moving.name == c.name && s.moving.motion != .Roll { return s.moving.from }
+    let age = playing(s, .Hurt, c.name) ?? playing(s, .Heal, c.name) ?? MOTION_MS
+    if age >= MOTION_MS { return c.hits }
+    s.moving.from + (c.hits - s.moving.from) * age.to_i64() / MOTION_MS.to_i64()
+}

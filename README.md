@@ -95,9 +95,20 @@ They live in `monsters.json`. Each entry has these fields:
 | `xp` | what it's worth |
 | `art` | the sprite, up to 24 rows of 22 characters, or `[]` to use a hero's |
 
-Drawing a sprite is easier than it sounds. Each character is a pixel and `.` is see-through. The letters stand for colours (`k` outline, `w` white, `g` green and so on); the full set is in `INKS` and `RGB` in [art.blood](art.blood). Two rows of pixels fit into one line of the terminal.
+Drawing a sprite is easier than it sounds. Each character is a pixel and `.` is see-through. The letters stand for colours (`k` outline, `w` white, `g` green and so on); the full set is in `INKS` and `RGB` in [assets/art.blood](assets/art.blood). Two rows of pixels fit into one line of the terminal.
 
 ## Working on it
+
+| Folder | Contents |
+|---|---|
+| `domain/` | dice, turn order, monsters, combat rules |
+| `app/` | session state, keys, actions, log, animation |
+| `view/` | drawing the screens |
+| `storage/` | save file and preferences |
+| `assets/` | pixel art and translations |
+| `tests/` | tests, grouped by layer |
+
+`domain/` does not depend on the other folders. Keys change the session and return an effect; `app/effects.blood` carries it out, and `view/` only reads the session.
 
 ```sh
 blood check

@@ -1,0 +1,62 @@
+namespace encounter
+
+/// Fallen monsters get no turn. A fallen hero does, to roll death saves, until three decide it.
+fn acts(monsters: Vec<Monster>, c: Combatant) -> bool {
+    c.hits > 0 || (!is_monster(monsters, c.name) && c.saves < 3 && c.fails < 3)
+}
+
+/// The position of whoever moves after the current turn, if anyone can.
+fn next_actor(e: Encounter, monsters: Vec<Monster>) -> Option<u64> {
+    let count = e.combatants.len()
+    let first = if e.round == 0 { 0 } else { e.turn + 1 }
+    for step in 0..count {
+        let at = (first + step) % count
+        if acts(monsters, e.combatants[at]) { return Option.Some { value: at } }
+    }
+    Option.None
+}
+
+@derive(std.Eq, Copy)
+struct Strike { die: u64, total: i64, hit: bool, critical: bool, damage: i64 }
+
+/// A monster's main attack against an armor class: 20 always hits and doubles the dice, 1 misses.
+fn strike(monster: Monster, armor: i64, mut rng: std.rand.Rng) -> Option<Strike> {
+    let .Some(dice) = parse_dice(monster.damage) else { return Option.None }
+    let die = rng.below(20) + 1
+    let total = die.to_i64() + monster.attack
+    let critical = die == 20
+    let hit = critical || (die != 1 && total >= armor)
+    let damage: i64 = 0
+    if hit {
+        if critical {
+            damage = roll(Dice { count: dice.count * 2, sides: dice.sides, bonus: dice.bonus }, mut rng)
+        } else {
+            damage = roll(dice, mut rng)
+        }
+    }
+    Option.Some { value: Strike { die, total, hit, critical, damage } }
+}
+
+/// Experience a combatant is worth now: a monster's, once it is down.
+fn bounty(monsters: Vec<Monster>, c: Combatant) -> u64 {
+    if c.hits == 0 && kind_of(monsters, c.name) is .Some(i) { monsters[i].xp } else { 0 }
+}
+
+/// All experience earned: removed monsters and fallen ones still on the list.
+fn experience(e: Encounter, monsters: Vec<Monster>) -> u64 {
+    let total = e.xp
+    for c in e.combatants { total = total + bounty(monsters, c) }
+    total
+}
+
+/// There were monsters and none is left standing.
+fn victory(e: Encounter, monsters: Vec<Monster>) -> bool {
+    let fallen = false
+    for c in e.combatants {
+        if is_monster(monsters, c.name) {
+            if c.hits > 0 { return false }
+            fallen = true
+        }
+    }
+    fallen
+}

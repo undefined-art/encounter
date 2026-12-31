@@ -1,0 +1,140 @@
+namespace encounter
+
+/// The sky of each place, for the rows above its backdrop.
+const SKIES: str = "ixziiq"
+
+/// The backdrop of the place, `height` pixel rows tall.
+fn scenery(s: Session, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let sky = SKIES.byte(s.place)
+    let above = height - 26
+    let flicker = beat(s, 450) % 2 == 1
+    for y in 0..height {
+        for x in 0..WIDTH {
+            let code = if y < above {
+                // Stars in the same spots every frame; some of them twinkle.
+                let spot = (x * 37 + y * 53 + x * y * 7) % 127
+                if y < 6 { sky } else if spot == 0 { 'S' } else if spot == 1 { if flicker { 'S' } else { 'b' } } else { sky }
+            } else {
+                SCENES[s.place][y - above].byte(x)
+            }
+            // Flames and windows.
+            if flicker && code == 'y' && (x + y) % 2 == 0 { code = 'o' }
+            out.push(code)
+        }
+    }
+    out
+}
+
+/// The monster's sprite, or one of the hero classes for anyone else.
+fn portrait(monsters: Vec<Monster>, name: str) -> Vec<str> {
+    if kind_of(monsters, name) is .Some(i) && monsters[i].art.len() > 0 { return monsters[i].art.clone() }
+    let sum: u64 = 0
+    for i in 0..name.len() { sum = sum + name.byte(i).to_u64() }
+    let hero: Vec<str> = []
+    for line in HEROES[sum % 4] { hero.push(line.clone()) }
+    hero
+}
+
+/// Who stands on one side of the stage: the selected one, else whoever has the turn, else the first
+/// still standing.
+fn on_stage(s: Session, monsters: bool) -> Option<u64> {
+    let count = s.encounter.combatants.len()
+    if count == 0 { return Option.None }
+    // Before the first round nobody has the turn.
+    let turn = if s.encounter.round > 0 { s.encounter.turn } else { s.selected }
+    for at in [s.selected, turn] {
+        if at < count && is_monster(s.monsters, s.encounter.combatants[at].name) == monsters {
+            return Option.Some { value: at }
+        }
+    }
+    let first: Option<u64> = Option.None
+    for at in 0..count {
+        let c = s.encounter.combatants[at].clone()
+        if is_monster(s.monsters, c.name) != monsters { continue }
+        if c.hits > 0 { return Option.Some { value: at } }
+        if first.is_none() { first = Option.Some { value: at } }
+    }
+    first
+}
+
+/// One side of the stage: the drawing, shaken and flashed by a hit.
+fn figure(s: Session, monsters: bool) -> Figure {
+    let column: u64 = if monsters { 57 } else { 1 }
+    let .Some(at) = on_stage(s, monsters) else {
+        // Nobody on this side: the scenery stays.
+        return Figure { art: [], column, tint: CLEAR, rows: 0 }
+    }
+    let c = s.encounter.combatants[at].clone()
+    let art = if shown_hits(s, c) == 0 && c.hits == 0 {
+        let grave: Vec<str> = []
+        for line in GRAVE { grave.push(line.clone()) }
+        grave
+    } else {
+        portrait(s.monsters, c.name)
+    }
+    let tint = CLEAR
+    let rows: u64 = 24
+    if playing(s, .Hurt, c.name) is .Some(age) && age < 600 {
+        if age / 80 % 2 == 0 { column = column + 1 }
+        if age / 120 % 2 == 0 { tint = 'w' }
+    }
+    if playing(s, .Heal, c.name) is .Some(age) && age / 160 % 2 == 0 { tint = 'g' }
+    if playing(s, .Appear, c.name) is .Some(age) { rows = age / 30 }
+    Figure { art, column, tint, rows }
+}
+
+/// The idle frame counter: one step every `ms` milliseconds.
+fn beat(s: Session, ms: u64) -> u64 { s.now / (ms * 1000000) }
+
+fn headline(s: Session) -> str {
+    let lang = s.lang
+    if victory(s.encounter, s.monsters) {
+        let heroes: u64 = 0
+        let spoils: u64 = 0
+        for c in s.encounter.combatants {
+            spoils = spoils + bounty(s.monsters, c)
+            if !is_monster(s.monsters, c.name) && c.fails < 3 { heroes = heroes + 1 }
+        }
+        let share = if heroes > 1 { " (${spoils / heroes} × ${heroes})" } else { "" }
+        "${VICTORY[lang]} +${spoils} ${XP[lang]}${share}"
+    } else if s.encounter.round == 0 {
+        PREPARING[lang].clone()
+    } else {
+        "${ROUND[lang]} ${s.encounter.round}"
+    }
+}
+
+/// The scene of the fight: place and round on top, what just happened, then the two sides.
+fn stage(s: Session, rows: u64, mut v: tui.View<Msg>) {
+    let height = rows * 2
+    let pixels = scenery(s, height)
+    blit(mut pixels, height, figure(s, false))
+    blit(mut pixels, height, figure(s, true))
+    throw_die(s, mut pixels, height)
+    let lang = s.lang
+    let earned = "${XP[lang]} ${experience(s.encounter, s.monsters)}"
+    let labels: Vec<Label> = [
+        Label { row: 0, column: 1, text: PLACES[s.place][lang].clone(), color: BRASS },
+        centered(0, if airborne(s) { "${ROUND[lang]} ${s.encounter.round}" } else { headline(s) }, BONE),
+        Label { row: 0, column: WIDTH - 1 - columns(earned), text: earned.clone(), color: SLATE },
+    ]
+    let count = s.encounter.combatants.len()
+    if count == 0 && s.warning.len() == 0 {
+        labels.push(centered(2, NOBODY[lang], BONE))
+    }
+    if s.warning.len() > 0 {
+        labels.push(centered(2, " ${render(s, s.warning)} ", STEEL))
+    } else if count > 0 && s.log.len() > 0 && !airborne(s) {
+        let last = s.log[s.log.len() - 1].clone()
+        labels.push(centered(2, " ${render(s, last.parts)} ", tone_color(last.tone)))
+    }
+    // The die takes the middle of the scene, so the number moves up beside the message.
+    let line: u64 = if thrown(s).is_some() { 1 } else { 4 }
+    if playing(s, .Hurt, s.moving.name) is .Some(_) {
+        labels.push(centered(line, "-${s.moving.amount}", BLOOD))
+    } else if playing(s, .Heal, s.moving.name) is .Some(_) {
+        labels.push(centered(line, "+${s.moving.amount}", MOSS))
+    }
+    picture(pixels, rows, labels, ink(SKIES.byte(s.place)), mut v)
+}

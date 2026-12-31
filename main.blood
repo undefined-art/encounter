@@ -1,58 +1,5 @@
 namespace encounter
 
-fn read_json<T: std.Json>(path: str) -> Result<T, str> needs { std.sys.Fs } {
-    let read: Option<str> = try std.sys.Fs.read_text(path)
-    let .Some(text) = read else { return .Err("${path}: cannot read the file") }
-    let decoded = try std.json.decode<T>(text)
-    match (decoded) {
-        .Ok(value) => .Ok(value),
-        .Err(bad) => .Err("${path}: ${bad.format_in(std.bytes.of_str(text))}"),
-    }
-}
-
-/// Writes through a temporary file, so an interrupted save cannot truncate the encounter.
-fn save(path: str, encounter: Encounter) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let draft = "${path}.tmp"
-    std.sys.write_text(draft, std.json.encode_pretty<Encounter>(encounter.clone()))?
-    std.sys.Fs.rename(draft, path)?
-}
-
-const LANGUAGE_FILE: str = "language.txt"
-const PLACE_FILE: str = "place.txt"
-
-/// Turns the Russian condition names of earlier saves into identifiers.
-fn upgrade(mut e: Encounter) {
-    for i in 0..e.combatants.len() {
-        let kept: Vec<str> = []
-        for name in e.combatants[i].conditions {
-            let id = name.clone()
-            for k in 0..15u64 {
-                if CONDITION_NAMES[0][k] == name { id = CONDITION_IDS[k].clone() }
-            }
-            kept.push(id)
-        }
-        e.combatants[i].conditions = kept
-    }
-}
-
-/// The saved encounter, or a new one when there is no file yet. An unreadable file is an error:
-/// starting empty would overwrite it on the first change.
-fn restore(path: str) -> Result<Encounter, str> needs { std.sys.Fs } {
-    let exists: Option<bool> = try std.sys.Fs.exists(path)
-    if exists is .Some(false) { return .Ok(empty()) }
-    match (read_json<Encounter>(path)) {
-        .Ok(e) => {
-            if e.combatants.len() > 0 && e.turn >= e.combatants.len() {
-                .Err("${path}: turn points past the last combatant")
-            } else {
-                upgrade(mut e)
-                .Ok(e)
-            }
-        },
-        .Err(reason) => .Err(reason),
-    }
-}
-
 fn run(path: str) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let monsters = match (read_json<Vec<Monster>>("monsters.json")) {
         .Ok(value) => value,
@@ -70,10 +17,7 @@ fn run(path: str) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, t
     }
     let seed = std.time.wall_ns().to_u64()
     let state = session(path, move encounter, move monsters, seed)
-    let chosen: Option<str> = try std.sys.Fs.read_text(LANGUAGE_FILE)
-    if chosen is .Some(code) { state.lang = language(code.trim()) }
-    let place: Option<str> = try std.sys.Fs.read_text(PLACE_FILE)
-    if place is .Some(text) { state.place = (number(text.trim(), 5) ?? 0).to_u64() }
+    load_preferences(mut state)
     state.mode = .Title
     let config = tui.RunConfig { title: "encounter", mouse: false, tick_ms: 60 }
     let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
@@ -92,26 +36,7 @@ fn run(path: str) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, t
         { mut s, ev, _ =>
             if ev is .Key { code, mods, kind, .. }
                 && kind != terminal.KEY_RELEASE && (mods & terminal.MOD_CTRL) == 0 {
-                match (press(mut s, code)) {
-                    .None => .None,
-                    .Redraw => .Redraw,
-                    .Quit => .Quit,
-                    .Language => {
-                        let written = try std.sys.write_text(LANGUAGE_FILE, CODES[s.lang])
-                        if !written.is_ok() { s.warning = [word(NOT_SAVED), raw(": "), raw(LANGUAGE_FILE)] }
-                        .Redraw
-                    },
-                    .Place => {
-                        let written = try std.sys.write_text(PLACE_FILE, "${s.place}")
-                        if !written.is_ok() { s.warning = [word(NOT_SAVED), raw(": "), raw(PLACE_FILE)] }
-                        .Redraw
-                    },
-                    .Save => {
-                        let written = try save(s.path, s.encounter)
-                        if !written.is_ok() { s.warning = [word(NOT_SAVED), raw(": "), raw(s.path)] }
-                        .Redraw
-                    },
-                }
+                perform(mut s, press(mut s, code))
             } else {
                 .None
             }

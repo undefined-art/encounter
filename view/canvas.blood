@@ -1,0 +1,99 @@
+namespace encounter
+
+const CLEAR: u8 = 46
+
+const WIDTH: u64 = 80
+
+/// How a figure is drawn on the stage.
+struct Figure {
+    art: Vec<str>,
+    column: u64,
+    /// Replaces every colour but the outline; CLEAR keeps the drawing's own.
+    tint: u8,
+    /// Rows drawn so far, for a newcomer.
+    rows: u64,
+}
+
+/// Stands a figure on the ground.
+fn blit(mut pixels: Vec<u8>, height: u64, figure: Figure) {
+    let top = height - 25
+    for y in 0..std.num.min(figure.art.len(), std.num.min(figure.rows, 24)) {
+        let line = figure.art[y].clone()
+        for x in 0..line.len() {
+            let code = line.byte(x)
+            let column = figure.column + x
+            if code == CLEAR || column >= WIDTH { continue }
+            let drawn = if figure.tint == CLEAR || code == 'k' { code } else { figure.tint }
+            pixels[(top + y) * WIDTH + column] = drawn
+        }
+    }
+}
+
+fn dot(mut pixels: Vec<u8>, height: u64, x: u64, y: u64, code: u8) {
+    if x < WIDTH && y < height { pixels[y * WIDTH + x] = code }
+}
+
+/// Text laid over the pixels, on screen row `row`.
+struct Label {
+    row: u64,
+    column: u64,
+    text: str,
+    color: u32,
+}
+
+fn centered(row: u64, text: str, color: u32) -> Label {
+    let used = columns(text)
+    let column = if used < WIDTH { (WIDTH - used) / 2 } else { 0 }
+    Label { row, column, text: text.clone(), color }
+}
+
+/// One screen row of the picture: every cell shows two pixels, unless a label covers it.
+fn picture_row(pixels: Vec<u8>, row: u64, labels: Vec<Label>, sky: u32, mut v: tui.View<Msg>) {
+    let chars: Vec<str> = []
+    let colors: Vec<u32> = []
+    for _ in 0..WIDTH {
+        chars.push("")
+        colors.push(BONE)
+    }
+    for label in labels {
+        if label.row != row { continue }
+        let at = label.column
+        for c in label.text.chars() {
+            if at < WIDTH {
+                let one = ""
+                std.text.push_char(mut one, c)
+                chars[at] = one
+                colors[at] = label.color
+            }
+            at = at + 1
+        }
+    }
+    v.rich(.{ width: .Fill }) { mut v =>
+        // Neighbours of one colour pair share a span.
+        let run = ""
+        let front: u32 = 0
+        let back: u32 = 0
+        let lettered = false
+        for x in 0..WIDTH {
+            let top = ink(pixels[row * 2 * WIDTH + x])
+            let bottom = ink(pixels[(row * 2 + 1) * WIDTH + x])
+            let written = chars[x].len() > 0
+            let glyph = if written { chars[x].clone() } else if top == bottom { " " } else { "▀" }
+            let fg = if written { colors[x] } else { top }
+            let bg = if written { sky } else { bottom }
+            if run.len() > 0 && (fg != front || bg != back || written != lettered) {
+                v.span(run, .{ foreground: paint(front), background: paint(back), bold: lettered })
+                run = ""
+            }
+            front = fg
+            back = bg
+            lettered = written
+            run.push(glyph)
+        }
+        v.span(run, .{ foreground: paint(front), background: paint(back), bold: lettered })
+    }
+}
+
+fn picture(pixels: Vec<u8>, rows: u64, labels: Vec<Label>, sky: u32, mut v: tui.View<Msg>) {
+    for row in 0..rows { picture_row(pixels, row, labels, sky, mut v) }
+}

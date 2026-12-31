@@ -1,0 +1,197 @@
+namespace encounter
+
+fn condition_list(s: Session, c: Combatant) -> str {
+    let out = ""
+    for i in 0..CONDITION_IDS.len() {
+        if c.conditions.contains(CONDITION_IDS[i]) {
+            let name = CONDITION_NAMES[s.lang][i].clone()
+            out = if out.len() == 0 { name } else { "${out}, ${name}" }
+        }
+    }
+    out
+}
+
+/// Name, health and the one most pressing fact under a figure.
+fn plate(s: Session, monsters: bool, mut v: tui.View<Msg>) {
+    let .Some(at) = on_stage(s, monsters) else {
+        let title = if monsters { FOES[s.lang].clone() } else { HEROES_TITLE[s.lang].clone() }
+        v.text(title, .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+        // Nothing adds a hero by itself, so the empty place says how.
+        if !monsters {
+            v.text(HERO_EXAMPLE[s.lang], .{ width: .Fill, align: .Center, foreground: paint(BRASS) })
+            v.text(HERO_FIELDS[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+        }
+        return
+    }
+    let c = s.encounter.combatants[at].clone()
+    let turn = if s.encounter.round > 0 && at == s.encounter.turn { "► " } else { "" }
+    let name_color = if at == s.selected { BRASS } else if monsters { BLOOD } else { STEEL }
+    v.text_untrusted("${turn}${shown(s, c.name)}", .{ width: .Fill, align: .Center, bold: true, foreground: paint(name_color) })
+    let current = if airborne(s) { shown_hits(s, c) } else { c.hits }
+    let health = "${bar(shown_hits(s, c), c.max_hits, 8)} ${current}/${c.max_hits}"
+    v.text(health, .{ width: .Fill, align: .Center, foreground: paint(health_color(current, c.max_hits)) })
+    let fact = "${ARMOR[s.lang]} ${c.armor}"
+    if kind_of(s.monsters, c.name) is .Some(i) {
+        let m = s.monsters[i].clone()
+        fact = "${fact}  ⚔+${m.attack} ${m.damage}"
+    } else if c.hits == 0 {
+        fact = "✓ ${pips(c.saves)}  ✗ ${pips(c.fails)}"
+    }
+    v.text(fact, .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+}
+
+/// The next step for whoever runs the game.
+fn advice(s: Session) -> str {
+    let count = s.encounter.combatants.len()
+    if count == 0 { return " " }
+    let lang = s.lang
+    if victory(s.encounter, s.monsters) { return ADVICE_END[lang].clone() }
+    if s.encounter.round == 0 { return ADVICE_SETUP[lang].clone() }
+    let actor = s.encounter.combatants[s.encounter.turn].clone()
+    if is_monster(s.monsters, actor.name) {
+        if actor.hits == 0 { ADVICE_DOWN[lang].clone() } else { ADVICE_MONSTER[lang].clone() }
+    } else if actor.hits == 0 {
+        if actor.saves < 3 && actor.fails < 3 { ADVICE_SAVE[lang].clone() } else { ADVICE_DOWN[lang].clone() }
+    } else {
+        ADVICE_HERO[lang].clone()
+    }
+}
+
+/// What the plates have no room for: the selected one's conditions and note.
+fn remarks(s: Session, mut v: tui.View<Msg>) {
+    v.text(advice(s), .{ width: .Fill, align: .Center, foreground: paint(BONE) })
+    if s.selected >= s.encounter.combatants.len() { return }
+    let c = s.encounter.combatants[s.selected].clone()
+    let conditions = condition_list(s, c)
+    let line = if conditions.len() > 0 { "${shown(s, c.name)}: ${conditions}" } else { " " }
+    v.text_untrusted(line, .{ width: .Fill, align: .Center, foreground: paint(BRASS) })
+    if c.note.len() > 0 {
+        v.text_untrusted("${NOTE[s.lang]}: ${c.note}", .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+    }
+}
+
+fn plates(s: Session, mut v: tui.View<Msg>) {
+    v.row(tui.Box { width: .Fill, height: .fixed(3) }) { mut v =>
+        v.col(tui.Box { width: .fixed(23) }) { mut v => plate(s, false, mut v) }
+        v.col(tui.Box { width: .fixed(34) }) { mut v => remarks(s, mut v) }
+        v.col(tui.Box { width: .fixed(23) }) { mut v => plate(s, true, mut v) }
+    }
+}
+
+fn table_row(s: Session, at: u64, mut v: tui.View<Msg>) {
+    let c = s.encounter.combatants[at].clone()
+    let picked = at == s.selected
+    let current = if airborne(s) { shown_hits(s, c) } else { c.hits }
+    let down = current == 0
+    let marker = if s.encounter.round > 0 && at == s.encounter.turn { "►" } else { " " }
+    let flag = if down { "†" } else if c.conditions.len() > 0 { "*" } else { " " }
+    let plain = if down { SLATE } else { BONE }
+    let flash: u64 = playing(s, .Hurt, c.name) ?? playing(s, .Heal, c.name) ?? 1000
+    let flashing = flash < 1000 && flash / 120 % 2 == 0
+    let side = if is_monster(s.monsters, c.name) { BLOOD } else { STEEL }
+    let name_color = if flashing { BRASS } else if down { SLATE } else { side }
+    let hits = shown_hits(s, c)
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        cell(mut v, marker, 2, BRASS, picked)
+        cell(mut v, "${c.initiative}", 3, plain, picked)
+        cell(mut v, shown(s, c.name), 16, name_color, picked)
+        cell(mut v, flag, 2, BRASS, picked)
+        cell(mut v, bar(hits, c.max_hits, 8), 9, health_color(hits, c.max_hits), picked)
+        cell(mut v, "${current}/${c.max_hits}", 8, plain, picked)
+        cell(mut v, "${ARMOR[s.lang]} ${c.armor}", 5, SLATE, picked)
+    }
+}
+
+/// The turn order on the left, the log on the right, `rows` lines each.
+fn lists(s: Session, rows: u64, mut v: tui.View<Msg>) {
+    let lang = s.lang
+    let count = s.encounter.combatants.len()
+    // The window follows the selection.
+    let first = if s.selected >= rows { s.selected - rows + 1 } else { 0 }
+    let shown = std.num.min(rows, count - first)
+    let lines = journal_lines(s, 31)
+    let logged = std.num.min(rows, lines.len())
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        v.col(window(47, rows + 2)) { mut v =>
+            for at in first..first + shown { table_row(s, at, mut v) }
+        }
+        v.col(window(33, rows + 2)) { mut v =>
+            if s.mode == .Add {
+                v.text(monster_names(s.monsters, lang), .{ foreground: paint(SLATE), wrap: true, width: .Fill })
+            } else if logged == 0 {
+                v.text(LOG[lang], .{ foreground: paint(SLATE) })
+            } else {
+                for i in lines.len() - logged..lines.len() {
+                    let line = lines[i].clone()
+                    v.text_untrusted(line.text, .{ width: .fixed(31), foreground: paint(tone_color(line.tone)) })
+                }
+            }
+        }
+    }
+}
+
+/// The conditions of the selected one, in three columns.
+fn condition_menu(s: Session, rows: u64, mut v: tui.View<Msg>) {
+    let c = s.encounter.combatants[s.selected].clone()
+    v.col(window(80, rows + 2)) { mut v =>
+        for line in 0..CONDITION_ROWS {
+            v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+                for column in 0..CONDITION_IDS.len() / CONDITION_ROWS {
+                    let i = column * CONDITION_ROWS + line
+                    let on = c.conditions.contains(CONDITION_IDS[i])
+                    let mark = if on { "●" } else { "○" }
+                    let color = if on { BRASS } else { BONE }
+                    cell(mut v, " ${mark} ${CONDITION_NAMES[s.lang][i]}", 25, color, i == s.condition)
+                }
+            }
+        }
+    }
+}
+
+fn label(mode: Mode, lang: u64) -> str {
+    if mode == .Add { return PROMPT_ADD[lang].clone() }
+    if mode == .Damage { return PROMPT_DAMAGE[lang].clone() }
+    if mode == .Heal { return PROMPT_HEAL[lang].clone() }
+    if mode == .Initiative { return PROMPT_INITIATIVE[lang].clone() }
+    if mode == .Note { return NOTE[lang].clone() }
+    PROMPT_ROLL[lang].clone()
+}
+
+/// The last line: the keys that matter now, or the line being typed.
+fn command_line(s: Session, mut v: tui.View<Msg>) {
+    let lang = s.lang
+    if s.mode == .Conditions {
+        v.row(tui.Box { width: .Fill, padding: .x(1) }) { mut v =>
+            v.text_untrusted(shown(s, s.encounter.combatants[s.selected].name), .{ bold: true, foreground: paint(BRASS) })
+            v.spacer(.Fill, .fixed(1))
+            v.text(HINT_CONDITIONS[lang], .{ foreground: paint(SLATE) })
+        }
+    } else if s.mode != .Browse {
+        v.row(tui.Box { width: .Fill, padding: .x(1) }) { mut v =>
+            v.text_untrusted("${label(s.mode, lang)}: ${s.input}█", .{ bold: true, foreground: paint(BRASS) })
+            v.spacer(.Fill, .fixed(1))
+            v.text(HINT_PROMPT[lang], .{ foreground: paint(SLATE) })
+        }
+    } else {
+        let count = s.encounter.combatants.len()
+        let dying = s.selected < count && s.encounter.combatants[s.selected].hits == 0
+            && !is_monster(s.monsters, s.encounter.combatants[s.selected].name)
+        let bar_keys = if dying {
+            BAR_FALLEN[lang].clone()
+        } else if s.encounter.round == 0 && count > 0 {
+            BAR_SETUP[lang].clone()
+        } else {
+            BAR[lang].clone()
+        }
+        hints(bar_keys, mut v)
+    }
+}
+
+fn monster_names(monsters: Vec<Monster>, lang: u64) -> str {
+    let out = ""
+    for m in monsters {
+        let name = monster_name(m, lang)
+        out = if out.len() == 0 { name } else { "${out}, ${name}" }
+    }
+    out
+}

@@ -1,0 +1,222 @@
+namespace encounter
+
+/// Russian layout keys and the Latin command letter on the same physical key.
+const LAYOUT: [(u32, u32); 17] = [
+    ('т', 'n'), ('ф', 'a'), ('в', 'd'), ('р', 'h'), ('ш', 'i'), ('с', 'c'), ('щ', 'o'), ('ч', 'x'), ('к', 'r'),
+    ('й', 'q'), ('д', 'l'), ('и', 'b'), ('а', 'f'), ('ы', 's'), ('о', 'j'), ('г', 'u'), ('у', 'e'),
+]
+
+/// The command letter a key stands for, in either layout.
+fn command(code: u32) -> u32 {
+    for (typed, meant) in LAYOUT {
+        if code == typed { return meant }
+    }
+    code
+}
+
+fn prompt(mut s: Session, mode: Mode) -> Effect {
+    s.mode = mode
+    s.input = ""
+    .Redraw
+}
+
+/// Applies one key. Disk access is left to the caller, so tests need none.
+fn press(mut s: Session, code: u32) -> Effect {
+    s.warning = []
+    if s.mode == .Browse && command(code) == 'u' { return undo(mut s) }
+    let before = s.encounter.clone()
+    let effect = dispatch(mut s, code)
+    // Every change of the fight asks to be saved, which is exactly what undo has to remember.
+    if effect == .Save {
+        let kept: Vec<Encounter> = []
+        let first = if s.history.len() >= HISTORY { s.history.len() - HISTORY + 1 } else { 0 }
+        for i in first..s.history.len() { kept.push(s.history[i].clone()) }
+        kept.push(before)
+        s.history = kept
+    }
+    effect
+}
+
+/// Changes that can be taken back.
+const HISTORY: u64 = 50
+
+fn dispatch(mut s: Session, code: u32) -> Effect {
+    if s.mode == .Journal { return journal_key(mut s, code) }
+    if s.mode == .Title { return title_key(mut s, code) }
+    if s.mode == .Help {
+        s.mode = .Browse
+        return .Redraw
+    }
+    if s.mode == .Conditions { return condition_key(mut s, code) }
+    if s.mode != .Browse { return type_key(mut s, code) }
+
+    browse_key(mut s, code)
+}
+
+fn title_key(mut s: Session, code: u32) -> Effect {
+    if command(code) == 'l' { return next_language(mut s) }
+    if command(code) == 'q' { return .Quit }
+    s.mode = .Browse
+    .Redraw
+}
+
+/// Keys that work with or without combatants, then those that need one.
+fn browse_key(mut s: Session, code: u32) -> Effect {
+    let key = command(code)
+    let armed = s.armed
+    s.armed = 0
+    let count = s.encounter.combatants.len()
+    if key == 'q' { return .Quit }
+    // The question mark sits elsewhere in the Russian layout, so its neighbours work too.
+    if key == '?' || key == '/' || key == '.' || key == ',' {
+        s.mode = .Help
+        return .Redraw
+    }
+    if key == 'l' { return next_language(mut s) }
+    if key == 'j' {
+        s.scroll = 0
+        s.mode = .Journal
+        return .Redraw
+    }
+    if key == 'b' {
+        s.place = (s.place + 1) % PLACES.len()
+        return .Place
+    }
+    if key == 'a' { return prompt(mut s, .Add) }
+    if key == 'e' && count > 0 {
+        if armed != 'e' {
+            s.armed = 'e'
+            s.warning = [word(CONFIRM_END)]
+            return .Redraw
+        }
+        return end_fight(mut s)
+    }
+    if key == 'r' { return prompt(mut s, .Roll) }
+    if count == 0 { return .None }
+    combatant_key(mut s, code, armed)
+}
+
+fn combatant_key(mut s: Session, code: u32, armed: u32) -> Effect {
+    let key = command(code)
+    let count = s.encounter.combatants.len()
+
+    if code == terminal.KEY_UP {
+        s.selected = (s.selected + count - 1) % count
+    } else if code == terminal.KEY_DOWN {
+        s.selected = (s.selected + 1) % count
+    } else if key == 'n' {
+        let opening = s.encounter.round == 0
+        next_turn(mut s.encounter, s.monsters)
+        if s.encounter.round == 0 { return .None }
+        s.selected = s.encounter.turn
+        let who = s.encounter.combatants[s.selected].name.clone()
+        let round = s.encounter.round
+        note(mut s, .Turn, [word(ROUND), raw(" ${round}. "), word(TURN), raw(" "), named(who)])
+        if opening { note(mut s, .Turn, [word(ROLL_INITIATIVE)]) }
+        return .Save
+    } else if key == 'f' {
+        return attack(mut s)
+    } else if key == 's' {
+        return save_roll(mut s)
+    } else if key == 'd' {
+        return prompt(mut s, .Damage)
+    } else if key == 'h' {
+        return prompt(mut s, .Heal)
+    } else if key == 'i' {
+        return prompt(mut s, .Initiative)
+    } else if key == 'o' {
+        let effect = prompt(mut s, .Note)
+        s.input = s.encounter.combatants[s.selected].note.clone()
+        return effect
+    } else if key == 'c' {
+        s.mode = .Conditions
+    } else if key == 'x' {
+        if armed != 'x' {
+            s.armed = 'x'
+            s.warning = [word(CONFIRM), raw(" "), named(s.encounter.combatants[s.selected].name)]
+            return .Redraw
+        }
+        let gone = remove(mut s.encounter, s.selected)
+        s.encounter.xp = s.encounter.xp + bounty(s.monsters, gone)
+        if s.selected >= s.encounter.combatants.len() { s.selected = 0 }
+        note(mut s, .Info, [named(gone.name), raw(": "), word(LEAVES)])
+        return .Save
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+fn type_key(mut s: Session, code: u32) -> Effect {
+    if code == terminal.KEY_ESCAPE {
+        s.mode = .Browse
+    } else if code == terminal.KEY_ENTER {
+        let changed = submit(mut s)
+        // A rejected line stays on screen to be corrected.
+        if changed {
+            s.mode = .Browse
+            return .Save
+        }
+    } else if code == terminal.KEY_BACKSPACE {
+        if s.input.len() > 0 {
+            let cut = s.input.floor_char_boundary(s.input.len() - 1)
+            let shorter = s.input[0..cut].clone()
+            s.input = shorter
+        }
+    } else if code >= 32 && code < 0xD800 && code != 127 && s.input.len() < 80 {
+        let typed = std.text.Char(code)
+        std.text.push_char(mut s.input, typed)
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+fn condition_key(mut s: Session, code: u32) -> Effect {
+    let count = CONDITION_IDS.len()
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || command(code) == 'c' {
+        s.mode = .Browse
+    } else if code == terminal.KEY_UP {
+        s.condition = (s.condition + count - 1) % count
+    } else if code == terminal.KEY_DOWN {
+        s.condition = (s.condition + 1) % count
+    } else if code == terminal.KEY_LEFT {
+        s.condition = (s.condition + count - CONDITION_ROWS) % count
+    } else if code == terminal.KEY_RIGHT {
+        s.condition = (s.condition + CONDITION_ROWS) % count
+    } else if code == ' ' {
+        toggle_condition(mut s.encounter.combatants[s.selected], CONDITION_IDS[s.condition])
+        return .Save
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+/// Journal lines that fit on its screen.
+const PAGE: u64 = 20
+
+fn journal_key(mut s: Session, code: u32) -> Effect {
+    let total = journal_lines(s, 76).len()
+    let top = if total > PAGE { total - PAGE } else { 0 }
+    let key = command(code)
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || key == 'j' || key == 'q' {
+        s.mode = .Browse
+    } else if code == terminal.KEY_UP {
+        s.scroll = std.num.min(s.scroll + 1, top)
+    } else if code == terminal.KEY_DOWN {
+        s.scroll = if s.scroll > 0 { s.scroll - 1 } else { 0 }
+    } else if code == terminal.KEY_LEFT {
+        s.scroll = std.num.min(s.scroll + PAGE, top)
+    } else if code == terminal.KEY_RIGHT {
+        s.scroll = if s.scroll > PAGE { s.scroll - PAGE } else { 0 }
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+fn next_language(mut s: Session) -> Effect {
+    s.lang = (s.lang + 1) % CODES.len()
+    .Language
+}

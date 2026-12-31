@@ -1,0 +1,71 @@
+namespace encounter
+
+/// What the keys currently do.
+@derive(std.Eq, Copy)
+pub enum Mode { Title, Browse, Add, Damage, Heal, Initiative, Note, Roll, Conditions, Help, Journal }
+
+@derive(std.Eq, Copy)
+pub enum Effect { None, Redraw, Save, Language, Place, Quit }
+
+@derive(Copy)
+pub enum Msg { Idle }
+
+pub struct Session {
+    encounter: Encounter,
+    monsters: Vec<Monster>,
+    rng: std.rand.Rng,
+    mode: Mode,
+    /// The line being typed.
+    input: str,
+    selected: u64,
+    condition: u64,
+    /// What happened, newest last.
+    log: Vec<Entry>,
+    /// Messages logged since the start.
+    written: u64,
+    /// Why the last key did nothing; cleared by the next one.
+    warning: Vec<Part>,
+    /// Lines the journal is scrolled up from the newest.
+    scroll: u64,
+    /// Index into CODES.
+    lang: u64,
+    /// The key waiting for its second press, or 0.
+    armed: u32,
+    moving: Animation,
+    /// The time of the frame being drawn, in nanoseconds.
+    now: u64,
+    /// Index into PLACES.
+    place: u64,
+    /// Where the encounter is saved.
+    path: str,
+    /// The fight as it was before each change, newest last.
+    history: Vec<Encounter>,
+}
+
+fn session(path: str, move encounter: Encounter, move monsters: Vec<Monster>, seed: u64) -> Session {
+    // A loaded fight opens on whoever has the turn.
+    let selected = encounter.turn
+    Session {
+        encounter,
+        monsters,
+        rng: std.rand.seeded(seed),
+        mode: .Browse,
+        input: "",
+        selected,
+        condition: 0,
+        log: [],
+        written: 0,
+        warning: [],
+        scroll: 0,
+        lang: 0,
+        armed: 0,
+        moving: animation(.Still, "", 0, 0),
+        now: 0,
+        place: 0,
+        path: path.clone(),
+        history: [],
+    }
+}
+
+/// Height of one column of the condition menu.
+const CONDITION_ROWS: u64 = 5

@@ -1,0 +1,93 @@
+namespace encounter
+
+fn title_screen(s: Session, mut v: tui.View<Msg>) {
+    let height: u64 = 44
+    let pixels = scenery(s, height)
+    let names = ["Elara", "goblin", "skeleton"]
+    let places: [u64; 3] = [4, 29, 54]
+    for i in 0..3u64 {
+        blit(mut pixels, height, Figure { art: portrait(s.monsters, names[i]), column: places[i], tint: CLEAR, rows: 24 })
+    }
+    let labels: Vec<Label> = []
+    for i in 0..4u64 {
+        labels.push(Label { row: 1 + i, column: 17, text: BANNER[i].clone(), color: if i < 2 { BONE } else { BRASS } })
+    }
+    labels.push(centered(6, ROLL_INITIATIVE[s.lang], SLATE))
+    picture(pixels, 22, labels, ink(SKIES.byte(s.place)), mut v)
+    let color = if beat(s, 700) % 2 == 0 { BONE } else { SLATE }
+    v.text(PRESS_KEY[s.lang], .{ width: .Fill, align: .Center, foreground: paint(color) })
+    v.text(LANGUAGE[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+}
+
+/// Every command, for those the last line has no room for.
+fn help_screen(s: Session, mut v: tui.View<Msg>) {
+    v.col(window(80, 24)) { mut v =>
+        v.text(HELP_TITLE[s.lang], .{ width: .Fill, align: .Center, bold: true, foreground: paint(BRASS) })
+        for i in 0..18u64 {
+            let line = HELP[s.lang][i].clone()
+            let words = line.split(" ")
+            let rest = ""
+            for w in 1..words.len() { rest = "${rest} ${words[w]}" }
+            v.row(tui.Box { width: .Fill, padding: .x(4) }) { mut v =>
+                v.text(words[0], .{ width: .fixed(6), bold: true, foreground: paint(BRASS) })
+                v.text(rest.trim(), .{ foreground: paint(BONE) })
+            }
+        }
+        v.text(" ")
+        v.text(HELP_CLOSE[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+    }
+}
+
+/// The whole log on its own screen.
+fn journal_screen(s: Session, mut v: tui.View<Msg>) {
+    let lines = journal_lines(s, 76)
+    let below = std.num.min(s.scroll, lines.len())
+    let end = lines.len() - below
+    let first = if end > PAGE { end - PAGE } else { 0 }
+    v.col(window(80, 23)) { mut v =>
+        let above = if first > 0 { "  ↑ ${first}" } else { "" }
+        let under = if below > 0 { "  ↓ ${below}" } else { "" }
+        v.text("${LOG[s.lang]}${above}${under}", .{ width: .Fill, align: .Center, bold: true, foreground: paint(BRASS) })
+        for i in first..end {
+            let line = lines[i].clone()
+            v.text_untrusted(" ${line.text}", .{ foreground: paint(tone_color(line.tone)) })
+        }
+    }
+    v.text(JOURNAL_KEYS[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+}
+
+/// Eighty columns in the middle of the window. Extra height goes to the sky first, then to the
+/// lists while they have more to show.
+fn draw(s: Session, mut v: tui.View<Msg>) {
+    let height = v.height()
+    if v.width() < 80 || height < 24 {
+        v.text(TOO_SMALL[s.lang], .{ wrap: true, width: .Fill })
+        return
+    }
+    v.col(tui.Box { width: .Fill, height: .Fill, align: .Center, justify: .Center, background: paint(NIGHT) }) { mut v =>
+        if s.mode == .Title || s.mode == .Help || s.mode == .Journal {
+            v.col(tui.Box { width: .fixed(80), height: .fixed(24) }) { mut v =>
+                if s.mode == .Title {
+                    title_screen(s, mut v)
+                } else if s.mode == .Help {
+                    help_screen(s, mut v)
+                } else {
+                    journal_screen(s, mut v)
+                }
+            }
+            return
+        }
+        // At 24 rows: 13 of scene, 3 of plates, 7 of lists and the command line.
+        let extra = height.to_u64() - 24
+        let sky = std.num.min(extra, 12)
+        let longest = std.num.max(s.encounter.combatants.len(), s.log.len())
+        let more = if longest > 5 { std.num.min(extra - sky, longest - 5) } else { 0 }
+        let rows = 5 + more
+        v.col(tui.Box { width: .fixed(80), height: .fixed((24 + sky + more).to_u16()) }) { mut v =>
+            stage(s, 13 + sky, mut v)
+            plates(s, mut v)
+            if s.mode == .Conditions { condition_menu(s, rows, mut v) } else { lists(s, rows, mut v) }
+            command_line(s, mut v)
+        }
+    }
+}
