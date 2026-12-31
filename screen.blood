@@ -1264,7 +1264,7 @@ fn tone_color(tone: Tone) -> u32 {
 fn title_screen(s: Session, mut v: tui.View<Msg>) {
     let height: u64 = 44
     let pixels = scenery(s, height)
-    let names = ["Торгрим", "goblin", "skeleton"]
+    let names = ["Elara", "goblin", "skeleton"]
     let places: [u64; 3] = [4, 29, 54]
     for i in 0..3u64 {
         blit(mut pixels, height, Figure { art: portrait(s.monsters, names[i]), column: places[i], tint: CLEAR, rows: 24 })

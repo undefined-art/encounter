@@ -11,7 +11,8 @@ fn number(text: str, limit: i64) -> Option<i64> {
     Option.Some { value }
 }
 
-/// Reads "7", "d20", "2d6" or "2d6+3". The Russian "к" may stand in for "d".
+/// Reads "7", "d20", "2d6" or "2d6+3". The Cyrillic letter of Russian dice notation may stand in
+/// for "d".
 fn parse_dice(input: str) -> Option<Dice> {
     let text = input.trim().replace("к", "d").replace("К", "d")
     let parts = text.split("d")
