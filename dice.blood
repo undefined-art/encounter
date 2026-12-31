@@ -1,0 +1,53 @@
+namespace encounter
+
+/// A roll such as 2d6+3. A plain number is zero dice with that bonus.
+@derive(std.Eq, Copy)
+pub struct Dice { count: u64, sides: u64, bonus: i64 }
+
+fn number(text: str, limit: i64) -> Option<i64> {
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    let .Some(value) = parsed else { return Option.None }
+    if value < 0 || value > limit { return Option.None }
+    Option.Some { value }
+}
+
+/// Reads "7", "d20", "2d6" or "2d6+3". The Russian "к" may stand in for "d".
+fn parse_dice(input: str) -> Option<Dice> {
+    let text = input.trim().replace("к", "d").replace("К", "d")
+    let parts = text.split("d")
+    if parts.len() == 1 {
+        let .Some(bonus) = number(parts[0], 100000) else { return Option.None }
+        return Option.Some { value: Dice { count: 0, sides: 0, bonus } }
+    }
+    if parts.len() != 2 { return Option.None }
+    let count: i64 = 1
+    if parts[0].len() > 0 {
+        let .Some(n) = number(parts[0], 100) else { return Option.None }
+        count = n
+    }
+    let rest = parts[1].clone()
+    let sign: i64 = 1
+    let pieces = rest.split("+")
+    if rest.contains("-") {
+        sign = -1
+        pieces = rest.split("-")
+    }
+    if pieces.len() > 2 { return Option.None }
+    let .Some(sides) = number(pieces[0], 1000) else { return Option.None }
+    if sides == 0 { return Option.None }
+    let bonus: i64 = 0
+    if pieces.len() == 2 {
+        let .Some(b) = number(pieces[1], 10000) else { return Option.None }
+        bonus = sign * b
+    }
+    Option.Some { value: Dice { count: count.to_u64(), sides: sides.to_u64(), bonus } }
+}
+
+/// The total, never below zero.
+fn roll(dice: Dice, mut rng: std.rand.Rng) -> i64 {
+    let total = dice.bonus
+    for _ in 0..dice.count {
+        total = total + rng.below(dice.sides).to_i64() + 1
+    }
+    std.num.max(total, 0)
+}

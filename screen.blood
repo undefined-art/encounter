@@ -1,0 +1,1336 @@
+namespace encounter
+
+/// What the keys currently do.
+@derive(std.Eq, Copy)
+pub enum Mode { Title, Browse, Add, Damage, Heal, Initiative, Note, Roll, Conditions, Help, Journal }
+
+/// How a log line is coloured.
+@derive(std.Eq, Copy)
+pub enum Tone { Info, Turn, Hurt, Heal, Warn }
+
+/// A piece of a message. Words and names are put into the current language when drawn, so the log
+/// follows a change of language.
+pub enum Part {
+    Word { text: [str; 5] },
+    Name { name: str },
+    Raw { text: str },
+}
+
+pub struct Entry { tone: Tone, parts: Vec<Part> }
+
+/// What is being animated.
+@derive(std.Eq, Copy)
+pub enum Motion { Still, Hurt, Heal, Appear, Roll }
+
+/// A thrown die: what it lands on and how that face is coloured.
+@derive(Copy)
+pub struct Cast {
+    face: i64,
+    /// A letter from INKS for the landed die: 'y' critical, 'g' success, 'r' failure, 'm' miss, or
+    /// 'u' for a plain roll.
+    look: u8,
+    /// Messages logged by this throw, kept back until the die lands.
+    hidden: u64,
+}
+
+pub struct Animation {
+    motion: Motion,
+    /// Whose card and row it plays on.
+    name: str,
+    /// Hit points before the change, and the size of the change.
+    from: i64,
+    amount: i64,
+    /// Nanoseconds; 0 until the first frame after the key press.
+    started: u64,
+    /// When set, the die is thrown first and the change waits for it.
+    die: Option<Cast>,
+}
+
+/// How long an animation lasts, in milliseconds.
+const MOTION_MS: u64 = 1000
+
+/// When a thrown die comes to rest, and when it leaves the scene.
+const LAND_MS: u64 = 900
+const SHOW_MS: u64 = 2600
+
+fn animation(motion: Motion, name: str, from: i64, amount: i64) -> Animation {
+    Animation { motion, name: name.clone(), from, amount, started: 0, die: Option.None }
+}
+
+pub struct Session {
+    encounter: Encounter,
+    monsters: Vec<Monster>,
+    rng: std.rand.Rng,
+    mode: Mode,
+    /// The line being typed.
+    input: str,
+    selected: u64,
+    condition: u64,
+    /// What happened, newest last.
+    log: Vec<Entry>,
+    /// Messages logged since the start.
+    written: u64,
+    /// Why the last key did nothing; cleared by the next one.
+    warning: Vec<Part>,
+    /// Lines the journal is scrolled up from the newest.
+    scroll: u64,
+    /// Index into CODES.
+    lang: u64,
+    /// The key waiting for its second press, or 0.
+    armed: u32,
+    moving: Animation,
+    /// The time of the frame being drawn, in nanoseconds.
+    now: u64,
+    /// Index into PLACES.
+    place: u64,
+    /// Where the encounter is saved.
+    path: str,
+    /// The fight as it was before each change, newest last.
+    history: Vec<Encounter>,
+}
+
+@derive(std.Eq, Copy)
+pub enum Effect { None, Redraw, Save, Language, Place, Quit }
+
+@derive(Copy)
+pub enum Msg { Idle }
+
+fn session(path: str, move encounter: Encounter, move monsters: Vec<Monster>, seed: u64) -> Session {
+    // A loaded fight opens on whoever has the turn.
+    let selected = encounter.turn
+    Session {
+        encounter,
+        monsters,
+        rng: std.rand.seeded(seed),
+        mode: .Browse,
+        input: "",
+        selected,
+        condition: 0,
+        log: [],
+        written: 0,
+        warning: [],
+        scroll: 0,
+        lang: 0,
+        armed: 0,
+        moving: animation(.Still, "", 0, 0),
+        now: 0,
+        place: 0,
+        path: path.clone(),
+        history: [],
+    }
+}
+
+/// The command letter a key stands for, in the Latin or the Russian layout.
+fn command(code: u32) -> u32 {
+    if code == 'т' { return 'n' }
+    if code == 'ф' { return 'a' }
+    if code == 'в' { return 'd' }
+    if code == 'р' { return 'h' }
+    if code == 'ш' { return 'i' }
+    if code == 'с' { return 'c' }
+    if code == 'щ' { return 'o' }
+    if code == 'ч' { return 'x' }
+    if code == 'к' { return 'r' }
+    if code == 'й' { return 'q' }
+    if code == 'д' { return 'l' }
+    if code == 'и' { return 'b' }
+    if code == 'а' { return 'f' }
+    if code == 'ы' { return 's' }
+    if code == 'о' { return 'j' }
+    if code == 'г' { return 'u' }
+    if code == 'у' { return 'e' }
+    code
+}
+
+fn prompt(mut s: Session, mode: Mode) -> Effect {
+    s.mode = mode
+    s.input = ""
+    .Redraw
+}
+
+/// Messages kept in the journal.
+const JOURNAL: u64 = 200
+
+fn word(text: [str; 5]) -> Part { .Word { text: text.clone() } }
+
+fn named(name: str) -> Part { .Name { name: name.clone() } }
+
+fn raw(text: str) -> Part { .Raw { text: text.clone() } }
+
+/// Appends one message to the log.
+fn note(mut s: Session, tone: Tone, move parts: Vec<Part>) {
+    let kept: Vec<Entry> = []
+    let first = if s.log.len() >= JOURNAL { s.log.len() - JOURNAL + 1 } else { 0 }
+    for i in first..s.log.len() { kept.push(s.log[i].clone()) }
+    kept.push(Entry { tone, parts })
+    s.log = kept
+    s.written = s.written + 1
+}
+
+/// A monster's name in the current language, keeping its number; anyone else as typed.
+fn shown(s: Session, name: str) -> str {
+    let .Some(kind) = kind_of(s.monsters, name) else { return name.clone() }
+    let title = monster_name(s.monsters[kind], s.lang)
+    let words = name.split(" ")
+    let used = words.len()
+    if used >= 2 && number(words[used - 1], 100000) is .Some(_) { return "${title} ${words[used - 1]}" }
+    title
+}
+
+fn render(s: Session, parts: Vec<Part>) -> str {
+    let out = ""
+    for part in parts {
+        let piece = match (part) {
+            .Word { text } => text[s.lang].clone(),
+            .Name { name } => shown(s, name),
+            .Raw { text } => text.clone(),
+        }
+        out = "${out}${piece}"
+    }
+    out
+}
+
+/// Applies the typed line. Returns whether the encounter changed.
+fn submit(mut s: Session) -> bool {
+    let line = s.input.trim()
+    let lang = s.lang
+    if s.mode == .Add {
+        match (add(mut s.encounter, s.monsters, line, lang, mut s.rng)) {
+            .Ok(at) => {
+                s.selected = at
+                s.moving = animation(.Appear, s.encounter.combatants[at].name, 0, 0)
+                note(mut s, .Info, [named(s.encounter.combatants[at].name), raw(": "), word(JOINS)])
+                return true
+            },
+            .Err(reason) => {
+                s.warning = [raw(reason)]
+                return false
+            },
+        }
+    }
+    let at = s.selected
+    if s.mode == .Note {
+        s.encounter.combatants[at].note = line.clone()
+        return true
+    }
+    if s.mode == .Initiative {
+        let .Some(value) = number(line, 100) else {
+            s.warning = [word(BAD_INITIATIVE)]
+            return false
+        }
+        s.selected = reorder(mut s.encounter, at, value)
+        return true
+    }
+    let .Some(dice) = parse_dice(line) else {
+        s.warning = [word(BAD_ROLL)]
+        return false
+    }
+    let total = roll(dice, mut s.rng)
+    if s.mode == .Roll {
+        note(mut s, .Info, [raw("${line} = ${total}")])
+        s.moving = animation(.Roll, "", 0, total)
+        s.moving.die = Option.Some { value: Cast { face: total, look: 'u', hidden: 1 } }
+        s.mode = .Browse
+        return false
+    }
+    if s.mode == .Damage {
+        if total > 0 {
+            note(mut s, .Hurt, [named(s.encounter.combatants[at].name), raw(": "), word(TAKES), raw(" ${total}")])
+        }
+        wound(mut s, at, total)
+    } else { mend(mut s, at, total) }
+    true
+}
+
+/// Takes the hit points away and logs whoever that brings down.
+fn wound(mut s: Session, at: u64, amount: i64) {
+    let name = s.encounter.combatants[at].name.clone()
+    let before = s.encounter.combatants[at].hits
+    let won = victory(s.encounter, s.monsters)
+    s.moving = animation(.Hurt, name, before, amount)
+    if amount == 0 { return }
+    change_hits(mut s.encounter.combatants[at], -amount)
+    if before > 0 && s.encounter.combatants[at].hits == 0 { note(mut s, .Hurt, [named(name), raw(" "), word(FALLS)]) }
+    if !won && victory(s.encounter, s.monsters) {
+        let earned = experience(s.encounter, s.monsters)
+        note(mut s, .Turn, [word(VICTORY), raw(" "), word(XP), raw(" ${earned}")])
+    }
+}
+
+fn mend(mut s: Session, at: u64, amount: i64) {
+    let name = s.encounter.combatants[at].name.clone()
+    s.moving = animation(.Heal, name, s.encounter.combatants[at].hits, amount)
+    change_hits(mut s.encounter.combatants[at], amount)
+    note(mut s, .Heal, [named(name), raw(": "), word(HEALS), raw(" ${amount}")])
+}
+
+/// The monster whose turn it is attacks the selected combatant.
+fn attack(mut s: Session) -> Effect {
+    let attacker = s.encounter.combatants[s.encounter.turn].clone()
+    let target = s.encounter.combatants[s.selected].clone()
+    if s.encounter.round > 0 && attacker.hits == 0 {
+        s.warning = [word(DOWN_TURN)]
+        return .Redraw
+    }
+    if s.encounter.round > 0 && !is_monster(s.monsters, attacker.name) {
+        s.warning = [word(HERO_ROLLS)]
+        return .Redraw
+    }
+    if s.encounter.round == 0 || s.selected == s.encounter.turn {
+        s.warning = [word(BAD_ATTACK)]
+        return .Redraw
+    }
+    let .Some(kind) = kind_of(s.monsters, attacker.name) else { return .Redraw }
+    let monster = s.monsters[kind].clone()
+    let .Some(blow) = strike(monster, target.armor, mut s.rng) else {
+        s.warning = [raw("monsters.json: ${monster.damage}?")]
+        return .Redraw
+    }
+    let outcome = if blow.critical {
+        word(CRITICAL)
+    } else if blow.hit {
+        word(HIT)
+    } else if blow.die == 1 {
+        word(FUMBLE)
+    } else {
+        word(MISS)
+    }
+    let parts: Vec<Part> = [named(attacker.name), raw(" → "), named(target.name), raw(": ${blow.die}+${monster.attack} = ${blow.total}, "), outcome]
+    if blow.hit { parts.push(raw(", -${blow.damage}")) }
+    let before = s.written
+    note(mut s, if blow.hit { Tone.Hurt } else { Tone.Info }, move parts)
+    let look: u8 = if blow.critical { 'y' } else if blow.hit { 'g' } else if blow.die == 1 { 'r' } else { 'm' }
+    let face = blow.die.to_i64()
+    if !blow.hit {
+        s.moving = animation(.Roll, "", 0, face)
+        s.moving.die = Option.Some { value: Cast { face, look, hidden: 1 } }
+        return .Redraw
+    }
+    wound(mut s, s.selected, blow.damage)
+    s.moving.die = Option.Some { value: Cast { face, look, hidden: s.written - before } }
+    // A critical hit on a fallen hero is two failures.
+    if blow.critical && target.hits == 0 { change_hits(mut s.encounter.combatants[s.selected], -1) }
+    .Save
+}
+
+/// Rolls a death save for the selected hero.
+fn save_roll(mut s: Session) -> Effect {
+    let c = s.encounter.combatants[s.selected].clone()
+    if c.hits > 0 || is_monster(s.monsters, c.name) || c.saves >= 3 || c.fails >= 3 {
+        s.warning = [word(BAD_SAVE)]
+        return .Redraw
+    }
+    let die = s.rng.below(20) + 1
+    death_save(mut s.encounter.combatants[s.selected], die)
+    let after = s.encounter.combatants[s.selected].clone()
+    let parts: Vec<Part> = [named(c.name), raw(": "), word(SAVE), raw(" ${die}")]
+    let tone = Tone.Info
+    if after.hits > 0 {
+        tone = .Heal
+        parts.push(raw(" — "))
+        parts.push(word(RISES))
+    } else if after.fails >= 3 {
+        tone = .Hurt
+        parts.push(raw(" — "))
+        parts.push(word(DIES))
+    } else if after.saves >= 3 {
+        tone = .Heal
+        parts.push(raw(" — "))
+        parts.push(word(STABLE))
+    }
+    note(mut s, tone, move parts)
+    let face = die.to_i64()
+    let look: u8 = if die == 20 { 'y' } else if die >= 10 { 'g' } else { 'r' }
+    s.moving = animation(.Roll, "", 0, face)
+    s.moving.die = Option.Some { value: Cast { face, look, hidden: 1 } }
+    .Save
+}
+
+fn type_key(mut s: Session, code: u32) -> Effect {
+    if code == terminal.KEY_ESCAPE {
+        s.mode = .Browse
+    } else if code == terminal.KEY_ENTER {
+        let changed = submit(mut s)
+        // A rejected line stays on screen to be corrected.
+        if changed {
+            s.mode = .Browse
+            return .Save
+        }
+    } else if code == terminal.KEY_BACKSPACE {
+        if s.input.len() > 0 {
+            let cut = s.input.floor_char_boundary(s.input.len() - 1)
+            let shorter = s.input[0..cut].clone()
+            s.input = shorter
+        }
+    } else if code >= 32 && code < 0xD800 && code != 127 && s.input.len() < 80 {
+        let typed = std.text.Char(code)
+        std.text.push_char(mut s.input, typed)
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+fn condition_key(mut s: Session, code: u32) -> Effect {
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || command(code) == 'c' {
+        s.mode = .Browse
+    } else if code == terminal.KEY_UP {
+        s.condition = (s.condition + 14) % 15
+    } else if code == terminal.KEY_DOWN {
+        s.condition = (s.condition + 1) % 15
+    } else if code == terminal.KEY_LEFT {
+        s.condition = (s.condition + 10) % 15
+    } else if code == terminal.KEY_RIGHT {
+        s.condition = (s.condition + 5) % 15
+    } else if code == ' ' {
+        toggle_condition(mut s.encounter.combatants[s.selected], CONDITION_IDS[s.condition])
+        return .Save
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+/// Journal lines that fit on its screen.
+const PAGE: u64 = 20
+
+fn journal_key(mut s: Session, code: u32) -> Effect {
+    let total = journal_lines(s, 76).len()
+    let top = if total > PAGE { total - PAGE } else { 0 }
+    let key = command(code)
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || key == 'j' || key == 'q' {
+        s.mode = .Browse
+    } else if code == terminal.KEY_UP {
+        s.scroll = std.num.min(s.scroll + 1, top)
+    } else if code == terminal.KEY_DOWN {
+        s.scroll = if s.scroll > 0 { s.scroll - 1 } else { 0 }
+    } else if code == terminal.KEY_LEFT {
+        s.scroll = std.num.min(s.scroll + PAGE, top)
+    } else if code == terminal.KEY_RIGHT {
+        s.scroll = if s.scroll > PAGE { s.scroll - PAGE } else { 0 }
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+fn next_language(mut s: Session) -> Effect {
+    s.lang = (s.lang + 1) % 5
+    .Language
+}
+
+/// Changes that can be taken back.
+const HISTORY: u64 = 50
+
+/// Applies one key. Disk access is left to the caller, so tests need none.
+fn press(mut s: Session, code: u32) -> Effect {
+    s.warning = []
+    if s.mode == .Browse && command(code) == 'u' { return undo(mut s) }
+    let before = s.encounter.clone()
+    let effect = dispatch(mut s, code)
+    // Every change of the fight asks to be saved, which is exactly what undo has to remember.
+    if effect == .Save {
+        let kept: Vec<Encounter> = []
+        let first = if s.history.len() >= HISTORY { s.history.len() - HISTORY + 1 } else { 0 }
+        for i in first..s.history.len() { kept.push(s.history[i].clone()) }
+        kept.push(before)
+        s.history = kept
+    }
+    effect
+}
+
+fn undo(mut s: Session) -> Effect {
+    s.armed = 0
+    if s.history.len() == 0 {
+        s.warning = [word(NOTHING_UNDONE)]
+        return .Redraw
+    }
+    s.encounter = s.history[s.history.len() - 1].clone()
+    let kept: Vec<Encounter> = []
+    for i in 0..s.history.len() - 1 { kept.push(s.history[i].clone()) }
+    s.history = kept
+    if s.selected >= s.encounter.combatants.len() { s.selected = s.encounter.turn }
+    s.moving = animation(.Still, "", 0, 0)
+    note(mut s, .Warn, [word(UNDONE)])
+    .Save
+}
+
+/// Clears the monsters off the table and keeps the heroes as they are.
+fn end_fight(mut s: Session) -> Effect {
+    let heroes: Vec<Combatant> = []
+    for c in s.encounter.combatants {
+        if is_monster(s.monsters, c.name) {
+            s.encounter.xp = s.encounter.xp + bounty(s.monsters, c)
+        } else {
+            heroes.push(c.clone())
+        }
+    }
+    s.encounter.combatants = heroes
+    s.encounter.round = 0
+    s.encounter.turn = 0
+    s.selected = 0
+    s.moving = animation(.Still, "", 0, 0)
+    let earned = s.encounter.xp
+    note(mut s, .Turn, [word(FIGHT_OVER), raw(" "), word(XP), raw(" ${earned}")])
+    .Save
+}
+
+fn dispatch(mut s: Session, code: u32) -> Effect {
+    if s.mode == .Journal { return journal_key(mut s, code) }
+    if s.mode == .Title {
+        if command(code) == 'l' { return next_language(mut s) }
+        if command(code) == 'q' { return .Quit }
+        s.mode = .Browse
+        return .Redraw
+    }
+    if s.mode == .Help {
+        s.mode = .Browse
+        return .Redraw
+    }
+    if s.mode == .Conditions { return condition_key(mut s, code) }
+    if s.mode != .Browse { return type_key(mut s, code) }
+
+    let key = command(code)
+    let armed = s.armed
+    s.armed = 0
+    let count = s.encounter.combatants.len()
+    if key == 'q' { return .Quit }
+    // The question mark sits elsewhere in the Russian layout, so its neighbours work too.
+    if key == '?' || key == '/' || key == '.' || key == ',' {
+        s.mode = .Help
+        return .Redraw
+    }
+    if key == 'l' { return next_language(mut s) }
+    if key == 'j' {
+        s.scroll = 0
+        s.mode = .Journal
+        return .Redraw
+    }
+    if key == 'b' {
+        s.place = (s.place + 1) % 6
+        return .Place
+    }
+    if key == 'a' { return prompt(mut s, .Add) }
+    if key == 'e' && count > 0 {
+        if armed != 'e' {
+            s.armed = 'e'
+            s.warning = [word(CONFIRM_END)]
+            return .Redraw
+        }
+        return end_fight(mut s)
+    }
+    if key == 'r' { return prompt(mut s, .Roll) }
+    if count == 0 { return .None }
+
+    if code == terminal.KEY_UP {
+        s.selected = (s.selected + count - 1) % count
+    } else if code == terminal.KEY_DOWN {
+        s.selected = (s.selected + 1) % count
+    } else if key == 'n' {
+        let opening = s.encounter.round == 0
+        next_turn(mut s.encounter, s.monsters)
+        if s.encounter.round == 0 { return .None }
+        s.selected = s.encounter.turn
+        let who = s.encounter.combatants[s.selected].name.clone()
+        let round = s.encounter.round
+        note(mut s, .Turn, [word(ROUND), raw(" ${round}. "), word(TURN), raw(" "), named(who)])
+        if opening { note(mut s, .Turn, [word(ROLL_INITIATIVE)]) }
+        return .Save
+    } else if key == 'f' {
+        return attack(mut s)
+    } else if key == 's' {
+        return save_roll(mut s)
+    } else if key == 'd' {
+        return prompt(mut s, .Damage)
+    } else if key == 'h' {
+        return prompt(mut s, .Heal)
+    } else if key == 'i' {
+        return prompt(mut s, .Initiative)
+    } else if key == 'o' {
+        let effect = prompt(mut s, .Note)
+        s.input = s.encounter.combatants[s.selected].note.clone()
+        return effect
+    } else if key == 'c' {
+        s.mode = .Conditions
+    } else if key == 'x' {
+        if armed != 'x' {
+            s.armed = 'x'
+            s.warning = [word(CONFIRM), raw(" "), named(s.encounter.combatants[s.selected].name)]
+            return .Redraw
+        }
+        let gone = remove(mut s.encounter, s.selected)
+        s.encounter.xp = s.encounter.xp + bounty(s.monsters, gone)
+        if s.selected >= s.encounter.combatants.len() { s.selected = 0 }
+        note(mut s, .Info, [named(gone.name), raw(": "), word(LEAVES)])
+        return .Save
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+// The interface takes its colours from the same palette as the pixel art.
+const NIGHT: u32 = 0x1b1830
+const PICK: u32 = 0x2f2b4d
+const BONE: u32 = 0xf4ecd4
+const SLATE: u32 = 0x98a0b8
+const SHADOW: u32 = 0x565d7a
+const BRASS: u32 = 0xefbc50
+const STEEL: u32 = 0x72bce2
+const BLOOD: u32 = 0xe0645a
+const MOSS: u32 = 0x86bc5c
+
+fn paint(rgb: u32) -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(rgb) }
+
+/// One table cell; a selected row gets a background.
+priv fn cell(mut v: tui.View<Msg>, text: str, width: u16, color: u32, picked: bool) {
+    let background = paint(if picked { PICK } else { NIGHT })
+    v.text_untrusted(text, .{ width: .fixed(width), foreground: paint(color), background })
+}
+
+/// A health bar of `width` cells. Anyone still standing keeps at least one.
+fn bar(hits: i64, max_hits: i64, width: u64) -> str {
+    let filled = if max_hits > 0 { (hits.to_u64() * width + max_hits.to_u64() - 1) / max_hits.to_u64() } else { 0 }
+    let out = ""
+    for i in 0..width {
+        out.push(if i < filled { "■" } else { "·" })
+    }
+    out
+}
+
+fn health_color(hits: i64, max_hits: i64) -> u32 {
+    if hits * 2 > max_hits { MOSS } else if hits * 4 > max_hits { BRASS } else { BLOOD }
+}
+
+/// Moves the clock to the frame about to be drawn.
+fn tick(mut s: Session, now: u64) {
+    s.now = now
+    if s.moving.motion != .Still && s.moving.started == 0 { s.moving.started = now }
+}
+
+/// Milliseconds since the running animation was first drawn.
+fn elapsed(s: Session) -> Option<u64> {
+    if s.moving.started == 0 || s.now < s.moving.started { return Option.None }
+    Option.Some { value: (s.now - s.moving.started) / 1000000 }
+}
+
+/// The die on the scene and how long it has been there.
+fn thrown(s: Session) -> Option<(Cast, u64)> {
+    let .Some(die) = s.moving.die else { return Option.None }
+    let .Some(age) = elapsed(s) else { return Option.None }
+    if age >= SHOW_MS { return Option.None }
+    Option.Some { value: (die, age) }
+}
+
+/// The die is still in the air, so its result must not show yet.
+fn airborne(s: Session) -> bool { thrown(s) is .Some((_, age)) && age < LAND_MS }
+
+/// Messages the journal holds back while the die is in the air.
+fn held_back(s: Session) -> u64 {
+    let .Some((die, age)) = thrown(s) else { return 0 }
+    if age < LAND_MS { die.hidden } else { 0 }
+}
+
+/// Milliseconds into the running animation, when it is `motion` and belongs to `name`.
+fn playing(s: Session, motion: Motion, name: str) -> Option<u64> {
+    if s.moving.motion != motion || s.moving.name != name { return Option.None }
+    let .Some(since) = elapsed(s) else { return Option.None }
+    let delay = if s.moving.die.is_some() { LAND_MS } else { 0 }
+    if since < delay || since - delay >= MOTION_MS { return Option.None }
+    Option.Some { value: since - delay }
+}
+
+/// The idle frame counter: one step every `ms` milliseconds.
+fn beat(s: Session, ms: u64) -> u64 { s.now / (ms * 1000000) }
+
+/// The hit points the bar shows while it drains or fills.
+fn shown_hits(s: Session, c: Combatant) -> i64 {
+    // Nothing changes on screen before the die has landed.
+    if airborne(s) && s.moving.name == c.name && s.moving.motion != .Roll { return s.moving.from }
+    let age = playing(s, .Hurt, c.name) ?? playing(s, .Heal, c.name) ?? MOTION_MS
+    if age >= MOTION_MS { return c.hits }
+    s.moving.from + (c.hits - s.moving.from) * age.to_i64() / MOTION_MS.to_i64()
+}
+
+/// Who stands on one side of the stage: the selected one, else whoever has the turn, else the first
+/// still standing.
+fn on_stage(s: Session, monsters: bool) -> Option<u64> {
+    let count = s.encounter.combatants.len()
+    if count == 0 { return Option.None }
+    // Before the first round nobody has the turn.
+    let turn = if s.encounter.round > 0 { s.encounter.turn } else { s.selected }
+    for at in [s.selected, turn] {
+        if at < count && is_monster(s.monsters, s.encounter.combatants[at].name) == monsters {
+            return Option.Some { value: at }
+        }
+    }
+    let first: Option<u64> = Option.None
+    for at in 0..count {
+        let c = s.encounter.combatants[at].clone()
+        if is_monster(s.monsters, c.name) != monsters { continue }
+        if c.hits > 0 { return Option.Some { value: at } }
+        if first.is_none() { first = Option.Some { value: at } }
+    }
+    first
+}
+
+/// The colour of a pixel letter, or the night for anything else.
+fn ink(code: u8) -> u32 {
+    for i in 0..INKS.len() {
+        if INKS.byte(i) == code { return RGB[i] }
+    }
+    NIGHT
+}
+
+const CLEAR: u8 = 46
+const WIDTH: u64 = 80
+
+/// The sky of each place, for the rows above its backdrop.
+const SKIES: str = "ixziiq"
+
+/// The backdrop of the place, `height` pixel rows tall.
+fn scenery(s: Session, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let sky = SKIES.byte(s.place)
+    let above = height - 26
+    let flicker = beat(s, 450) % 2 == 1
+    for y in 0..height {
+        for x in 0..WIDTH {
+            let code = if y < above {
+                // Stars in the same spots every frame; some of them twinkle.
+                let spot = (x * 37 + y * 53 + x * y * 7) % 127
+                if y < 6 { sky } else if spot == 0 { 'S' } else if spot == 1 { if flicker { 'S' } else { 'b' } } else { sky }
+            } else {
+                SCENES[s.place][y - above].byte(x)
+            }
+            // Flames and windows.
+            if flicker && code == 'y' && (x + y) % 2 == 0 { code = 'o' }
+            out.push(code)
+        }
+    }
+    out
+}
+
+/// How a figure is drawn on the stage.
+struct Figure {
+    art: Vec<str>,
+    column: u64,
+    /// Replaces every colour but the outline; CLEAR keeps the drawing's own.
+    tint: u8,
+    /// Rows drawn so far, for a newcomer.
+    rows: u64,
+}
+
+/// Stands a figure on the ground.
+fn blit(mut pixels: Vec<u8>, height: u64, figure: Figure) {
+    let top = height - 25
+    for y in 0..std.num.min(figure.art.len(), std.num.min(figure.rows, 24)) {
+        let line = figure.art[y].clone()
+        for x in 0..line.len() {
+            let code = line.byte(x)
+            let column = figure.column + x
+            if code == CLEAR || column >= WIDTH { continue }
+            let drawn = if figure.tint == CLEAR || code == 'k' { code } else { figure.tint }
+            pixels[(top + y) * WIDTH + column] = drawn
+        }
+    }
+}
+
+/// One side of the stage: the drawing, shaken and flashed by a hit.
+fn figure(s: Session, monsters: bool) -> Figure {
+    let column: u64 = if monsters { 57 } else { 1 }
+    let .Some(at) = on_stage(s, monsters) else {
+        // Nobody on this side: the scenery stays.
+        return Figure { art: [], column, tint: CLEAR, rows: 0 }
+    }
+    let c = s.encounter.combatants[at].clone()
+    let art = if shown_hits(s, c) == 0 && c.hits == 0 {
+        let grave: Vec<str> = []
+        for line in GRAVE { grave.push(line.clone()) }
+        grave
+    } else {
+        portrait(s.monsters, c.name)
+    }
+    let tint = CLEAR
+    let rows: u64 = 24
+    if playing(s, .Hurt, c.name) is .Some(age) && age < 600 {
+        if age / 80 % 2 == 0 { column = column + 1 }
+        if age / 120 % 2 == 0 { tint = 'w' }
+    }
+    if playing(s, .Heal, c.name) is .Some(age) && age / 160 % 2 == 0 { tint = 'g' }
+    if playing(s, .Appear, c.name) is .Some(age) { rows = age / 30 }
+    Figure { art, column, tint, rows }
+}
+
+fn dot(mut pixels: Vec<u8>, height: u64, x: u64, y: u64, code: u8) {
+    if x < WIDTH && y < height { pixels[y * WIDTH + x] = code }
+}
+
+/// The die flying in between the two sides, bouncing, and lying still with its number.
+fn throw_die(s: Session, mut pixels: Vec<u8>, height: u64) {
+    let .Some((die, age)) = thrown(s) else { return }
+    let flying = age < LAND_MS
+    // One step per 75 ms: how far above the ground, along three ever smaller bounces. The
+    // smallest scene leaves five pixel rows above the die.
+    let lift: [u64; 12] = [3, 4, 5, 4, 2, 0, 2, 3, 2, 0, 1, 0]
+    let step = std.num.min(age / 75, 11)
+    let column = if flying { 8 + 23 * age / LAND_MS } else { 31 }
+    let top = height - 21 - (if flying { lift[step] } else { 0 })
+    let turn = if flying { age / 75 % 4 } else { 0 }
+    for y in 0..18u64 {
+        let line = DICE[turn][y]
+        for x in 0..line.len() {
+            let code = line.byte(x)
+            if code == CLEAR { continue }
+            // At rest the die is darkened to the colour of the outcome, so the number stands out.
+            // A light rim keeps it apart from the scenery.
+            if !flying {
+                let lit = code == 'u' || code == 'w' || code == 'b'
+                code = if code == 'k' {
+                    'b'
+                } else if die.look == 'y' {
+                    if lit { 'o' } else { 'n' }
+                } else if die.look == 'g' {
+                    if lit { 'G' } else { 'x' }
+                } else if die.look == 'r' {
+                    if lit { 'R' } else { 'N' }
+                } else if die.look == 'm' {
+                    if lit { 'P' } else { 'M' }
+                } else {
+                    if lit { 'U' } else { 'q' }
+                }
+            }
+            dot(mut pixels, height, column + x, top + y, code)
+        }
+    }
+    if flying { return }
+    let text = "${die.face}"
+    let count = text.len()
+    // Three digits do not fit at double width.
+    let wide: u64 = if count > 2 { 1 } else { 2 }
+    let span = count * 3 * wide + (count - 1)
+    let left = column + 9 - span / 2
+    for i in 0..count {
+        let shape = DIGITS[(text.byte(i) - '0').to_u64()]
+        for row in 0..5u64 {
+            for cell in 0..3u64 {
+                if shape.byte(row * 3 + cell) != '1' { continue }
+                for dy in 0..2u64 {
+                    for dx in 0..wide {
+                        let x = left + i * (3 * wide + 1) + cell * wide + dx
+                        let y = top + 4 + row * 2 + dy
+                        // A dark drop shadow keeps the number readable on every face.
+                        dot(mut pixels, height, x + 1, y + 1, 'k')
+                        dot(mut pixels, height, x, y, 'w')
+                    }
+                }
+            }
+        }
+    }
+    // Sparks around a natural twenty.
+    if die.look == 'y' {
+        let sparks: [(u64, u64); 6] = [(0, 2), (19, 1), (2, 16), (21, 12), (10, 0), (23, 6)]
+        for i in 0..6u64 {
+            if (age / 120 + i) % 2 == 0 {
+                let (x, y) = sparks[i]
+                dot(mut pixels, height, column + x - 2, top + y - 2, if i % 2 == 0 { 'y' } else { 'w' })
+            }
+        }
+    }
+}
+
+/// Text laid over the pixels, on screen row `row`.
+struct Label {
+    row: u64,
+    column: u64,
+    text: str,
+    color: u32,
+}
+
+/// Screen columns a text takes; every character used here is one column wide.
+fn columns(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n = n + 1 }
+    n
+}
+
+fn centered(row: u64, text: str, color: u32) -> Label {
+    let used = columns(text)
+    let column = if used < WIDTH { (WIDTH - used) / 2 } else { 0 }
+    Label { row, column, text: text.clone(), color }
+}
+
+/// One screen row of the picture: every cell shows two pixels, unless a label covers it.
+fn picture_row(pixels: Vec<u8>, row: u64, labels: Vec<Label>, sky: u32, mut v: tui.View<Msg>) {
+    let chars: Vec<str> = []
+    let colors: Vec<u32> = []
+    for _ in 0..WIDTH {
+        chars.push("")
+        colors.push(BONE)
+    }
+    for label in labels {
+        if label.row != row { continue }
+        let at = label.column
+        for c in label.text.chars() {
+            if at < WIDTH {
+                let one = ""
+                std.text.push_char(mut one, c)
+                chars[at] = one
+                colors[at] = label.color
+            }
+            at = at + 1
+        }
+    }
+    v.rich(.{ width: .Fill }) { mut v =>
+        // Neighbours of one colour pair share a span.
+        let run = ""
+        let front: u32 = 0
+        let back: u32 = 0
+        let lettered = false
+        for x in 0..WIDTH {
+            let top = ink(pixels[row * 2 * WIDTH + x])
+            let bottom = ink(pixels[(row * 2 + 1) * WIDTH + x])
+            let written = chars[x].len() > 0
+            let glyph = if written { chars[x].clone() } else if top == bottom { " " } else { "▀" }
+            let fg = if written { colors[x] } else { top }
+            let bg = if written { sky } else { bottom }
+            if run.len() > 0 && (fg != front || bg != back || written != lettered) {
+                v.span(run, .{ foreground: paint(front), background: paint(back), bold: lettered })
+                run = ""
+            }
+            front = fg
+            back = bg
+            lettered = written
+            run.push(glyph)
+        }
+        v.span(run, .{ foreground: paint(front), background: paint(back), bold: lettered })
+    }
+}
+
+fn picture(pixels: Vec<u8>, rows: u64, labels: Vec<Label>, sky: u32, mut v: tui.View<Msg>) {
+    for row in 0..rows { picture_row(pixels, row, labels, sky, mut v) }
+}
+
+fn headline(s: Session) -> str {
+    let lang = s.lang
+    if victory(s.encounter, s.monsters) {
+        let heroes: u64 = 0
+        let spoils: u64 = 0
+        for c in s.encounter.combatants {
+            spoils = spoils + bounty(s.monsters, c)
+            if !is_monster(s.monsters, c.name) && c.fails < 3 { heroes = heroes + 1 }
+        }
+        let share = if heroes > 1 { " (${spoils / heroes} × ${heroes})" } else { "" }
+        "${VICTORY[lang]} +${spoils} ${XP[lang]}${share}"
+    } else if s.encounter.round == 0 {
+        PREPARING[lang].clone()
+    } else {
+        "${ROUND[lang]} ${s.encounter.round}"
+    }
+}
+
+/// The scene of the fight: place and round on top, what just happened, then the two sides.
+fn stage(s: Session, rows: u64, mut v: tui.View<Msg>) {
+    let height = rows * 2
+    let pixels = scenery(s, height)
+    blit(mut pixels, height, figure(s, false))
+    blit(mut pixels, height, figure(s, true))
+    throw_die(s, mut pixels, height)
+    let lang = s.lang
+    let earned = "${XP[lang]} ${experience(s.encounter, s.monsters)}"
+    let labels: Vec<Label> = [
+        Label { row: 0, column: 1, text: PLACES[s.place][lang].clone(), color: BRASS },
+        centered(0, if airborne(s) { "${ROUND[lang]} ${s.encounter.round}" } else { headline(s) }, BONE),
+        Label { row: 0, column: WIDTH - 1 - columns(earned), text: earned.clone(), color: SLATE },
+    ]
+    let count = s.encounter.combatants.len()
+    if count == 0 && s.warning.len() == 0 {
+        labels.push(centered(2, NOBODY[lang], BONE))
+    }
+    if s.warning.len() > 0 {
+        labels.push(centered(2, " ${render(s, s.warning)} ", STEEL))
+    } else if count > 0 && s.log.len() > 0 && !airborne(s) {
+        let last = s.log[s.log.len() - 1].clone()
+        labels.push(centered(2, " ${render(s, last.parts)} ", tone_color(last.tone)))
+    }
+    // The die takes the middle of the scene, so the number moves up beside the message.
+    let line: u64 = if thrown(s).is_some() { 1 } else { 4 }
+    if playing(s, .Hurt, s.moving.name) is .Some(_) {
+        labels.push(centered(line, "-${s.moving.amount}", BLOOD))
+    } else if playing(s, .Heal, s.moving.name) is .Some(_) {
+        labels.push(centered(line, "+${s.moving.amount}", MOSS))
+    }
+    picture(pixels, rows, labels, ink(SKIES.byte(s.place)), mut v)
+}
+
+fn condition_list(s: Session, c: Combatant) -> str {
+    let out = ""
+    for i in 0..15u64 {
+        if c.conditions.contains(CONDITION_IDS[i]) {
+            let name = CONDITION_NAMES[s.lang][i].clone()
+            out = if out.len() == 0 { name } else { "${out}, ${name}" }
+        }
+    }
+    out
+}
+
+/// Three marks, filled up to `count`.
+fn pips(count: u64) -> str {
+    let out = ""
+    for i in 0..3u64 {
+        out.push(if i < count { "●" } else { "○" })
+    }
+    out
+}
+
+/// Name, health and the one most pressing fact under a figure.
+fn plate(s: Session, monsters: bool, mut v: tui.View<Msg>) {
+    let .Some(at) = on_stage(s, monsters) else {
+        let title = if monsters { FOES[s.lang].clone() } else { HEROES_TITLE[s.lang].clone() }
+        v.text(title, .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+        // Nothing adds a hero by itself, so the empty place says how.
+        if !monsters {
+            v.text(HERO_EXAMPLE[s.lang], .{ width: .Fill, align: .Center, foreground: paint(BRASS) })
+            v.text(HERO_FIELDS[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+        }
+        return
+    }
+    let c = s.encounter.combatants[at].clone()
+    let turn = if s.encounter.round > 0 && at == s.encounter.turn { "► " } else { "" }
+    let name_color = if at == s.selected { BRASS } else if monsters { BLOOD } else { STEEL }
+    v.text_untrusted("${turn}${shown(s, c.name)}", .{ width: .Fill, align: .Center, bold: true, foreground: paint(name_color) })
+    let current = if airborne(s) { shown_hits(s, c) } else { c.hits }
+    let health = "${bar(shown_hits(s, c), c.max_hits, 8)} ${current}/${c.max_hits}"
+    v.text(health, .{ width: .Fill, align: .Center, foreground: paint(health_color(current, c.max_hits)) })
+    let fact = "${ARMOR[s.lang]} ${c.armor}"
+    if kind_of(s.monsters, c.name) is .Some(i) {
+        let m = s.monsters[i].clone()
+        fact = "${fact}  ⚔+${m.attack} ${m.damage}"
+    } else if c.hits == 0 {
+        fact = "✓ ${pips(c.saves)}  ✗ ${pips(c.fails)}"
+    }
+    v.text(fact, .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+}
+
+/// The next step for whoever runs the game.
+fn advice(s: Session) -> str {
+    let count = s.encounter.combatants.len()
+    if count == 0 { return " " }
+    let lang = s.lang
+    if victory(s.encounter, s.monsters) { return ADVICE_END[lang].clone() }
+    if s.encounter.round == 0 { return ADVICE_SETUP[lang].clone() }
+    let actor = s.encounter.combatants[s.encounter.turn].clone()
+    if is_monster(s.monsters, actor.name) {
+        if actor.hits == 0 { ADVICE_DOWN[lang].clone() } else { ADVICE_MONSTER[lang].clone() }
+    } else if actor.hits == 0 {
+        if actor.saves < 3 && actor.fails < 3 { ADVICE_SAVE[lang].clone() } else { ADVICE_DOWN[lang].clone() }
+    } else {
+        ADVICE_HERO[lang].clone()
+    }
+}
+
+/// What the plates have no room for: the selected one's conditions and note.
+fn remarks(s: Session, mut v: tui.View<Msg>) {
+    v.text(advice(s), .{ width: .Fill, align: .Center, foreground: paint(BONE) })
+    if s.selected >= s.encounter.combatants.len() { return }
+    let c = s.encounter.combatants[s.selected].clone()
+    let conditions = condition_list(s, c)
+    let line = if conditions.len() > 0 { "${shown(s, c.name)}: ${conditions}" } else { " " }
+    v.text_untrusted(line, .{ width: .Fill, align: .Center, foreground: paint(BRASS) })
+    if c.note.len() > 0 {
+        v.text_untrusted("${NOTE[s.lang]}: ${c.note}", .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+    }
+}
+
+fn plates(s: Session, mut v: tui.View<Msg>) {
+    v.row(tui.Box { width: .Fill, height: .fixed(3) }) { mut v =>
+        v.col(tui.Box { width: .fixed(23) }) { mut v => plate(s, false, mut v) }
+        v.col(tui.Box { width: .fixed(34) }) { mut v => remarks(s, mut v) }
+        v.col(tui.Box { width: .fixed(23) }) { mut v => plate(s, true, mut v) }
+    }
+}
+
+fn table_row(s: Session, at: u64, mut v: tui.View<Msg>) {
+    let c = s.encounter.combatants[at].clone()
+    let picked = at == s.selected
+    let current = if airborne(s) { shown_hits(s, c) } else { c.hits }
+    let down = current == 0
+    let marker = if s.encounter.round > 0 && at == s.encounter.turn { "►" } else { " " }
+    let flag = if down { "†" } else if c.conditions.len() > 0 { "*" } else { " " }
+    let plain = if down { SLATE } else { BONE }
+    let flash: u64 = playing(s, .Hurt, c.name) ?? playing(s, .Heal, c.name) ?? 1000
+    let flashing = flash < 1000 && flash / 120 % 2 == 0
+    let side = if is_monster(s.monsters, c.name) { BLOOD } else { STEEL }
+    let name_color = if flashing { BRASS } else if down { SLATE } else { side }
+    let hits = shown_hits(s, c)
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        cell(mut v, marker, 2, BRASS, picked)
+        cell(mut v, "${c.initiative}", 3, plain, picked)
+        cell(mut v, shown(s, c.name), 16, name_color, picked)
+        cell(mut v, flag, 2, BRASS, picked)
+        cell(mut v, bar(hits, c.max_hits, 8), 9, health_color(hits, c.max_hits), picked)
+        cell(mut v, "${current}/${c.max_hits}", 8, plain, picked)
+        cell(mut v, "${ARMOR[s.lang]} ${c.armor}", 5, SLATE, picked)
+    }
+}
+
+/// A framed window, as the games of the era drew them.
+fn window(width: u16, height: u64) -> tui.Box {
+    tui.Box { border: .Double, border_color: paint(SHADOW), width: .fixed(width), height: .fixed(height.to_u16()) }
+}
+
+struct Line { tone: Tone, text: str }
+
+/// Breaks a message between words; the following lines are indented.
+fn wrap(text: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let used: u64 = 0
+    for part in text.split(" ") {
+        let length = columns(part)
+        if used > 0 && used + 1 + length > width {
+            out.push(line.clone())
+            line = " "
+            used = 1
+        }
+        if used > 0 {
+            line.push(" ")
+            used = used + 1
+        }
+        // A word longer than the line is broken where the line ends.
+        for c in part.chars() {
+            if used >= width {
+                out.push(line.clone())
+                line = "  "
+                used = 2
+            }
+            std.text.push_char(mut line, c)
+            used = used + 1
+        }
+    }
+    out.push(line)
+    out
+}
+
+/// The whole log as screen lines of `width` columns, oldest first.
+fn journal_lines(s: Session, width: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let held = std.num.min(held_back(s), s.log.len())
+    for i in 0..s.log.len() - held {
+        let entry = s.log[i].clone()
+        for text in wrap(render(s, entry.parts), width) {
+            out.push(Line { tone: entry.tone, text: text.clone() })
+        }
+    }
+    out
+}
+
+/// The whole log on its own screen.
+fn journal_screen(s: Session, mut v: tui.View<Msg>) {
+    let lines = journal_lines(s, 76)
+    let below = std.num.min(s.scroll, lines.len())
+    let end = lines.len() - below
+    let first = if end > PAGE { end - PAGE } else { 0 }
+    v.col(window(80, 23)) { mut v =>
+        let above = if first > 0 { "  ↑ ${first}" } else { "" }
+        let under = if below > 0 { "  ↓ ${below}" } else { "" }
+        v.text("${LOG[s.lang]}${above}${under}", .{ width: .Fill, align: .Center, bold: true, foreground: paint(BRASS) })
+        for i in first..end {
+            let line = lines[i].clone()
+            v.text_untrusted(" ${line.text}", .{ foreground: paint(tone_color(line.tone)) })
+        }
+    }
+    v.text(JOURNAL_KEYS[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+}
+
+/// The turn order on the left, the log on the right, `rows` lines each.
+fn lists(s: Session, rows: u64, mut v: tui.View<Msg>) {
+    let lang = s.lang
+    let count = s.encounter.combatants.len()
+    // The window follows the selection.
+    let first = if s.selected >= rows { s.selected - rows + 1 } else { 0 }
+    let shown = std.num.min(rows, count - first)
+    let lines = journal_lines(s, 31)
+    let logged = std.num.min(rows, lines.len())
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        v.col(window(47, rows + 2)) { mut v =>
+            for at in first..first + shown { table_row(s, at, mut v) }
+        }
+        v.col(window(33, rows + 2)) { mut v =>
+            if s.mode == .Add {
+                v.text(monster_names(s.monsters, lang), .{ foreground: paint(SLATE), wrap: true, width: .Fill })
+            } else if logged == 0 {
+                v.text(LOG[lang], .{ foreground: paint(SLATE) })
+            } else {
+                for i in lines.len() - logged..lines.len() {
+                    let line = lines[i].clone()
+                    v.text_untrusted(line.text, .{ width: .fixed(31), foreground: paint(tone_color(line.tone)) })
+                }
+            }
+        }
+    }
+}
+
+/// The fifteen conditions of the selected one, in three columns.
+fn condition_menu(s: Session, rows: u64, mut v: tui.View<Msg>) {
+    let c = s.encounter.combatants[s.selected].clone()
+    v.col(window(80, rows + 2)) { mut v =>
+        for line in 0..5u64 {
+            v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+                for column in 0..3u64 {
+                    let i = column * 5 + line
+                    let on = c.conditions.contains(CONDITION_IDS[i])
+                    let mark = if on { "●" } else { "○" }
+                    let color = if on { BRASS } else { BONE }
+                    cell(mut v, " ${mark} ${CONDITION_NAMES[s.lang][i]}", 25, color, i == s.condition)
+                }
+            }
+        }
+    }
+}
+
+/// A line of "key label" pairs separated by two spaces, with the keys picked out.
+fn hints(text: str, mut v: tui.View<Msg>) {
+    v.rich(.{ width: .Fill }) { mut v =>
+        v.span(" ", .{})
+        for part in text.split("  ") {
+            let words = part.split(" ")
+            v.span(words[0], .{ foreground: paint(BRASS), bold: true })
+            let rest = ""
+            for i in 1..words.len() { rest = "${rest} ${words[i]}" }
+            v.span("${rest}  ", .{ foreground: paint(SLATE) })
+        }
+    }
+}
+
+fn label(mode: Mode, lang: u64) -> str {
+    if mode == .Add { return PROMPT_ADD[lang].clone() }
+    if mode == .Damage { return PROMPT_DAMAGE[lang].clone() }
+    if mode == .Heal { return PROMPT_HEAL[lang].clone() }
+    if mode == .Initiative { return PROMPT_INITIATIVE[lang].clone() }
+    if mode == .Note { return NOTE[lang].clone() }
+    PROMPT_ROLL[lang].clone()
+}
+
+/// The last line: the keys that matter now, or the line being typed.
+fn command_line(s: Session, mut v: tui.View<Msg>) {
+    let lang = s.lang
+    if s.mode == .Conditions {
+        v.row(tui.Box { width: .Fill, padding: .x(1) }) { mut v =>
+            v.text_untrusted(shown(s, s.encounter.combatants[s.selected].name), .{ bold: true, foreground: paint(BRASS) })
+            v.spacer(.Fill, .fixed(1))
+            v.text(HINT_CONDITIONS[lang], .{ foreground: paint(SLATE) })
+        }
+    } else if s.mode != .Browse {
+        v.row(tui.Box { width: .Fill, padding: .x(1) }) { mut v =>
+            v.text_untrusted("${label(s.mode, lang)}: ${s.input}█", .{ bold: true, foreground: paint(BRASS) })
+            v.spacer(.Fill, .fixed(1))
+            v.text(HINT_PROMPT[lang], .{ foreground: paint(SLATE) })
+        }
+    } else {
+        let count = s.encounter.combatants.len()
+        let dying = s.selected < count && s.encounter.combatants[s.selected].hits == 0
+            && !is_monster(s.monsters, s.encounter.combatants[s.selected].name)
+        let bar_keys = if dying {
+            BAR_FALLEN[lang].clone()
+        } else if s.encounter.round == 0 && count > 0 {
+            BAR_SETUP[lang].clone()
+        } else {
+            BAR[lang].clone()
+        }
+        hints(bar_keys, mut v)
+    }
+}
+
+fn monster_names(monsters: Vec<Monster>, lang: u64) -> str {
+    let out = ""
+    for m in monsters {
+        let name = monster_name(m, lang)
+        out = if out.len() == 0 { name } else { "${out}, ${name}" }
+    }
+    out
+}
+
+fn tone_color(tone: Tone) -> u32 {
+    match (tone) {
+        .Info => BONE,
+        .Turn => BRASS,
+        .Hurt => BLOOD,
+        .Heal => MOSS,
+        .Warn => STEEL,
+    }
+}
+
+fn title_screen(s: Session, mut v: tui.View<Msg>) {
+    let height: u64 = 44
+    let pixels = scenery(s, height)
+    let names = ["Торгрим", "goblin", "skeleton"]
+    let places: [u64; 3] = [4, 29, 54]
+    for i in 0..3u64 {
+        blit(mut pixels, height, Figure { art: portrait(s.monsters, names[i]), column: places[i], tint: CLEAR, rows: 24 })
+    }
+    let labels: Vec<Label> = []
+    for i in 0..4u64 {
+        labels.push(Label { row: 1 + i, column: 17, text: BANNER[i].clone(), color: if i < 2 { BONE } else { BRASS } })
+    }
+    labels.push(centered(6, ROLL_INITIATIVE[s.lang], SLATE))
+    picture(pixels, 22, labels, ink(SKIES.byte(s.place)), mut v)
+    let color = if beat(s, 700) % 2 == 0 { BONE } else { SLATE }
+    v.text(PRESS_KEY[s.lang], .{ width: .Fill, align: .Center, foreground: paint(color) })
+    v.text(LANGUAGE[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+}
+
+/// Every command, for those the last line has no room for.
+fn help_screen(s: Session, mut v: tui.View<Msg>) {
+    v.col(window(80, 24)) { mut v =>
+        v.text(HELP_TITLE[s.lang], .{ width: .Fill, align: .Center, bold: true, foreground: paint(BRASS) })
+        for i in 0..18u64 {
+            let line = HELP[s.lang][i].clone()
+            let words = line.split(" ")
+            let rest = ""
+            for w in 1..words.len() { rest = "${rest} ${words[w]}" }
+            v.row(tui.Box { width: .Fill, padding: .x(4) }) { mut v =>
+                v.text(words[0], .{ width: .fixed(6), bold: true, foreground: paint(BRASS) })
+                v.text(rest.trim(), .{ foreground: paint(BONE) })
+            }
+        }
+        v.text(" ")
+        v.text(HELP_CLOSE[s.lang], .{ width: .Fill, align: .Center, foreground: paint(SLATE) })
+    }
+}
+
+/// Eighty columns in the middle of the window. Extra height goes to the sky first, then to the
+/// lists while they have more to show.
+fn draw(s: Session, mut v: tui.View<Msg>) {
+    let height = v.height()
+    if v.width() < 80 || height < 24 {
+        v.text(TOO_SMALL[s.lang], .{ wrap: true, width: .Fill })
+        return
+    }
+    v.col(tui.Box { width: .Fill, height: .Fill, align: .Center, justify: .Center, background: paint(NIGHT) }) { mut v =>
+        if s.mode == .Title || s.mode == .Help || s.mode == .Journal {
+            v.col(tui.Box { width: .fixed(80), height: .fixed(24) }) { mut v =>
+                if s.mode == .Title {
+                    title_screen(s, mut v)
+                } else if s.mode == .Help {
+                    help_screen(s, mut v)
+                } else {
+                    journal_screen(s, mut v)
+                }
+            }
+            return
+        }
+        // At 24 rows: 13 of scene, 3 of plates, 7 of lists and the command line.
+        let extra = height.to_u64() - 24
+        let sky = std.num.min(extra, 12)
+        let longest = std.num.max(s.encounter.combatants.len(), s.log.len())
+        let more = if longest > 5 { std.num.min(extra - sky, longest - 5) } else { 0 }
+        let rows = 5 + more
+        v.col(tui.Box { width: .fixed(80), height: .fixed((24 + sky + more).to_u16()) }) { mut v =>
+            stage(s, 13 + sky, mut v)
+            plates(s, mut v)
+            if s.mode == .Conditions { condition_menu(s, rows, mut v) } else { lists(s, rows, mut v) }
+            command_line(s, mut v)
+        }
+    }
+}

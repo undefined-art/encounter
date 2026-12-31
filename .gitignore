@@ -1,0 +1,6 @@
+/encounter
+encounter.json
+*.tmp
+.blood/
+language.txt
+place.txt

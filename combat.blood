@@ -1,0 +1,326 @@
+namespace encounter
+
+/// One entry of monsters.json.
+@derive(std.Json)
+pub struct Monster {
+    /// One name per language, in the order of CODES.
+    names: Vec<str>,
+    armor: i64,
+    /// Hit points as a roll, for example "2d6".
+    hits: str,
+    dexterity: i64,
+    /// Added to d20 by the main attack.
+    attack: i64,
+    /// Damage of the main attack, for example "1d6+2".
+    damage: str,
+    xp: u64,
+    /// Pixel art, up to 24 rows of 22 letters from INKS.
+    art: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Combatant {
+    name: str,
+    initiative: i64,
+    hits: i64,
+    max_hits: i64,
+    armor: i64,
+    conditions: Vec<str>,
+    note: str,
+    /// Death saving throws of a hero at zero hit points. Three of a kind decide.
+    @std.Json(default)
+    saves: u64,
+    @std.Json(default)
+    fails: u64,
+}
+
+/// The fight as it is saved. `combatants` stays in initiative order; round 0 means not started.
+@derive(std.Json)
+pub struct Encounter {
+    round: u64,
+    turn: u64,
+    combatants: Vec<Combatant>,
+    /// Experience of defeated monsters already removed from the list.
+    @std.Json(default)
+    xp: u64,
+}
+
+fn empty() -> Encounter { Encounter { round: 0, turn: 0, combatants: [], xp: 0 } }
+
+/// Puts `c` after everyone with the same or higher initiative and returns its position. The turn
+/// stays with whoever had it.
+fn insert(mut e: Encounter, move c: Combatant) -> u64 {
+    let at: u64 = 0
+    while at < e.combatants.len() && e.combatants[at].initiative >= c.initiative { at = at + 1 }
+    if e.round > 0 && at <= e.turn && e.combatants.len() > 0 { e.turn = e.turn + 1 }
+    let next: Vec<Combatant> = []
+    for i in 0..at { next.push(e.combatants[i].clone()) }
+    next.push(c)
+    for i in at..e.combatants.len() { next.push(e.combatants[i].clone()) }
+    e.combatants = next
+    at
+}
+
+fn remove(mut e: Encounter, at: u64) -> Combatant {
+    let gone = e.combatants[at].clone()
+    let kept: Vec<Combatant> = []
+    for i in 0..e.combatants.len() {
+        if i != at { kept.push(e.combatants[i].clone()) }
+    }
+    e.combatants = kept
+    if at < e.turn { e.turn = e.turn - 1 }
+    if e.combatants.len() == 0 {
+        e.round = 0
+        e.turn = 0
+    } else if e.turn >= e.combatants.len() {
+        e.turn = 0
+        e.round = e.round + 1
+    }
+    gone
+}
+
+fn is_monster(monsters: Vec<Monster>, name: str) -> bool { kind_of(monsters, name) is .Some(_) }
+
+/// Fallen monsters get no turn. A fallen hero does, to roll death saves, until three decide it.
+fn acts(monsters: Vec<Monster>, c: Combatant) -> bool {
+    c.hits > 0 || (!is_monster(monsters, c.name) && c.saves < 3 && c.fails < 3)
+}
+
+/// The position of whoever moves after the current turn, if anyone can.
+fn next_actor(e: Encounter, monsters: Vec<Monster>) -> Option<u64> {
+    let count = e.combatants.len()
+    let first = if e.round == 0 { 0 } else { e.turn + 1 }
+    for step in 0..count {
+        let at = (first + step) % count
+        if acts(monsters, e.combatants[at]) { return Option.Some { value: at } }
+    }
+    Option.None
+}
+
+fn next_turn(mut e: Encounter, monsters: Vec<Monster>) {
+    let .Some(at) = next_actor(e, monsters) else { return }
+    // Going back to an earlier or the same place means the order has wrapped.
+    if e.round == 0 {
+        e.round = 1
+    } else if at <= e.turn {
+        e.round = e.round + 1
+    }
+    e.turn = at
+}
+
+/// Moves a combatant to a new initiative and returns the new position. Whoever had the turn keeps
+/// it, and no round passes.
+fn reorder(mut e: Encounter, at: u64, initiative: i64) -> u64 {
+    let acting = at == e.turn
+    let round = e.round
+    let moved = remove(mut e, at)
+    moved.initiative = initiative
+    // The acting one leaves the list for a moment; its turn is restored below.
+    let to = insert(mut e, move moved)
+    e.round = round
+    if acting { e.turn = to }
+    to
+}
+
+/// Positive `amount` heals, negative wounds. Hit points stay between zero and the maximum.
+/// A hero hit while down fails a death save; any change of standing starts the saves over.
+fn change_hits(mut c: Combatant, amount: i64) {
+    let before = c.hits
+    c.hits = std.num.clamp(c.hits + amount, 0, c.max_hits)
+    if before == 0 && amount < 0 {
+        c.fails = std.num.min(c.fails + 1, 3)
+        // A stable hero who is hurt starts dying again.
+        if c.saves >= 3 { c.saves = 0 }
+    } else if before == 0 && c.hits > 0 || before > 0 && c.hits == 0 {
+        c.saves = 0
+        c.fails = 0
+    }
+}
+
+/// Applies one death saving throw: 20 gets up with 1 hit point, 1 counts as two failures.
+fn death_save(mut c: Combatant, die: u64) {
+    if die == 20 {
+        change_hits(mut c, 1)
+    } else if die >= 10 {
+        c.saves = c.saves + 1
+    } else {
+        c.fails = std.num.min(c.fails + (if die == 1 { 2 } else { 1 }), 3)
+    }
+}
+
+@derive(std.Eq, Copy)
+struct Strike { die: u64, total: i64, hit: bool, critical: bool, damage: i64 }
+
+/// A monster's main attack against an armor class: 20 always hits and doubles the dice, 1 misses.
+fn strike(monster: Monster, armor: i64, mut rng: std.rand.Rng) -> Option<Strike> {
+    let .Some(dice) = parse_dice(monster.damage) else { return Option.None }
+    let die = rng.below(20) + 1
+    let total = die.to_i64() + monster.attack
+    let critical = die == 20
+    let hit = critical || (die != 1 && total >= armor)
+    let damage: i64 = 0
+    if hit {
+        if critical {
+            damage = roll(Dice { count: dice.count * 2, sides: dice.sides, bonus: dice.bonus }, mut rng)
+        } else {
+            damage = roll(dice, mut rng)
+        }
+    }
+    Option.Some { value: Strike { die, total, hit, critical, damage } }
+}
+
+/// Experience a combatant is worth now: a monster's, once it is down.
+fn bounty(monsters: Vec<Monster>, c: Combatant) -> u64 {
+    if c.hits == 0 && kind_of(monsters, c.name) is .Some(i) { monsters[i].xp } else { 0 }
+}
+
+/// All experience earned: removed monsters and fallen ones still on the list.
+fn experience(e: Encounter, monsters: Vec<Monster>) -> u64 {
+    let total = e.xp
+    for c in e.combatants { total = total + bounty(monsters, c) }
+    total
+}
+
+/// There were monsters and none is left standing.
+fn victory(e: Encounter, monsters: Vec<Monster>) -> bool {
+    let fallen = false
+    for c in e.combatants {
+        if is_monster(monsters, c.name) {
+            if c.hits > 0 { return false }
+            fallen = true
+        }
+    }
+    fallen
+}
+
+fn toggle_condition(mut c: Combatant, condition: str) {
+    let kept: Vec<str> = []
+    let found = false
+    for name in c.conditions {
+        if name == condition { found = true } else { kept.push(name.clone()) }
+    }
+    if !found { kept.push(condition.clone()) }
+    c.conditions = kept
+}
+
+/// The first free number for another creature of this kind.
+fn next_number(e: Encounter, kind: Monster) -> u64 {
+    let n: u64 = 1
+    while true {
+        let taken = false
+        for c in e.combatants {
+            for name in kind.names {
+                if c.name == "${name} ${n}" { taken = true }
+            }
+        }
+        if !taken { break }
+        n = n + 1
+    }
+    n
+}
+
+/// The monster's name in `lang`, or its first name when the file has no translation.
+fn monster_name(m: Monster, lang: u64) -> str {
+    if lang < m.names.len() { m.names[lang].clone() } else if m.names.len() > 0 { m.names[0].clone() } else { "?" }
+}
+
+/// The monster with a name, in any language, that starts with `text`; an exact name first.
+fn find_monster(monsters: Vec<Monster>, text: str) -> Option<u64> {
+    let wanted = std.text.lower(text)
+    if wanted.len() == 0 { return Option.None }
+    for i in 0..monsters.len() {
+        for name in monsters[i].names {
+            if std.text.lower(name) == wanted { return Option.Some { value: i } }
+        }
+    }
+    for i in 0..monsters.len() {
+        for name in monsters[i].names {
+            if std.text.lower(name).starts_with(wanted) { return Option.Some { value: i } }
+        }
+    }
+    Option.None
+}
+
+/// The monster a combatant was made from: "Goblin 2" is a goblin, a hand typed name is nobody.
+fn kind_of(monsters: Vec<Monster>, name: str) -> Option<u64> {
+    let words = name.split(" ")
+    let used = words.len()
+    if used >= 2 && number(words[used - 1], 100000) is .Some(_) { used = used - 1 }
+    let kind = words[0].clone()
+    for w in 1..used { kind = "${kind} ${words[w]}" }
+    let wanted = std.text.lower(kind)
+    for i in 0..monsters.len() {
+        for known in monsters[i].names {
+            if std.text.lower(known) == wanted { return Option.Some { value: i } }
+        }
+    }
+    Option.None
+}
+
+/// The monster's sprite, or one of the hero classes for anyone else.
+fn portrait(monsters: Vec<Monster>, name: str) -> Vec<str> {
+    if kind_of(monsters, name) is .Some(i) && monsters[i].art.len() > 0 { return monsters[i].art.clone() }
+    let sum: u64 = 0
+    for i in 0..name.len() { sum = sum + name.byte(i).to_u64() }
+    let hero: Vec<str> = []
+    for line in HEROES[sum % 4] { hero.push(line.clone()) }
+    hero
+}
+
+/// Adds what one input line describes and returns the position of the last one added. Two forms:
+/// "goblin 3" takes monsters from the list, "Lyra 17 24 15" is a name, initiative, hit points and
+/// armor class typed by hand.
+fn add(mut e: Encounter, monsters: Vec<Monster>, line: str, lang: u64, mut rng: std.rand.Rng) -> Result<u64, str> {
+    let words: Vec<str> = []
+    for word in line.trim().split(" ") {
+        if word.len() > 0 { words.push(word.clone()) }
+    }
+    let n = words.len()
+    if n == 0 { return .Err(BAD_LINE[lang].clone()) }
+    if n >= 4 {
+        let initiative = number(words[n - 3], 100)
+        let hits = number(words[n - 2], 100000)
+        let armor = number(words[n - 1], 100)
+        if initiative is .Some(i) && hits is .Some(h) && armor is .Some(a) {
+            if h == 0 { return .Err(BAD_HITS[lang].clone()) }
+            let name = words[0].clone()
+            for w in 1..n - 3 { name = "${name} ${words[w]}" }
+            for other in e.combatants {
+                if other.name == name { return .Err(BAD_NAME[lang].clone()) }
+            }
+            let at = insert(mut e, Combatant {
+                name, initiative: i, hits: h, max_hits: h, armor: a, conditions: [], note: "", saves: 0, fails: 0,
+            })
+            return .Ok(at)
+        }
+    }
+    let count: i64 = 1
+    let used = n
+    if n >= 2 && number(words[n - 1], 20) is .Some(c) {
+        if c == 0 { return .Err(BAD_LINE[lang].clone()) }
+        count = c
+        used = n - 1
+    }
+    if n >= 2 && used == n && number(words[n - 1], 100000) is .Some(_) { return .Err(BAD_COUNT[lang].clone()) }
+    let kind = words[0].clone()
+    for w in 1..used { kind = "${kind} ${words[w]}" }
+    let .Some(found) = find_monster(monsters, kind) else {
+        return .Err(BAD_MONSTER[lang].clone())
+    }
+    let monster = monsters[found].clone()
+    let .Some(dice) = parse_dice(monster.hits) else { return .Err("monsters.json: ${monster.hits}?") }
+    let modifier = monster.dexterity / 2 - 5
+    let title = monster_name(monster, lang)
+    let last: u64 = 0
+    for _ in 0..count {
+        let hits = std.num.max(roll(dice, mut rng), 1)
+        let initiative = rng.below(20).to_i64() + 1 + modifier
+        let number_of = next_number(e, monster)
+        last = insert(mut e, Combatant {
+            name: "${title} ${number_of}",
+            initiative, hits, max_hits: hits, armor: monster.armor, conditions: [], note: "",
+            saves: 0, fails: 0,
+        })
+    }
+    .Ok(last)
+}

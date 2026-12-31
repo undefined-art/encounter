@@ -1,0 +1,432 @@
+namespace encounter
+
+// Every text on screen, in the order of CODES.
+
+const CODES: [str; 5] = ["ru", "en", "de", "es", "fr"]
+
+const LANGUAGE: [str; 5] = ["Русский", "English", "Deutsch", "Español", "Français"]
+
+const PRESS_KEY: [str; 5] = [
+    "Нажмите любую клавишу, l меняет язык",
+    "Press any key, l changes language",
+    "Beliebige Taste, l wechselt die Sprache",
+    "Pulsa una tecla, l cambia el idioma",
+    "Appuyez sur une touche, l change la langue",
+]
+const PREPARING: [str; 5] = [
+    "Подготовка боя", "Preparing", "Vorbereitung", "Preparación", "Préparation",
+]
+const ROUND: [str; 5] = ["Раунд", "Round", "Runde", "Ronda", "Tour"]
+const INITIATIVE_SHORT: [str; 5] = ["Ин.", "Ini", "Ini", "Ini", "Ini"]
+const NAME: [str; 5] = ["Имя", "Name", "Name", "Nombre", "Nom"]
+const HITS: [str; 5] = ["Хиты", "HP", "TP", "PG", "PV"]
+const ARMOR: [str; 5] = ["КД", "AC", "RK", "CA", "CA"]
+const NOBODY: [str; 5] = [
+    "Вы все встретились в таверне… Нажмите a",
+    "You all meet in a tavern… Press a",
+    "Ihr trefft euch in einer Taverne… Drücke a",
+    "Os encontráis en una taberna… Pulsa a",
+    "Vous vous retrouvez à la taverne… Tapez a",
+]
+const LOG: [str; 5] = ["Журнал", "Log", "Protokoll", "Registro", "Journal"]
+const NOTE: [str; 5] = ["Заметка", "Note", "Notiz", "Nota", "Note"]
+const CONDITIONS_TITLE: [str; 5] = ["Состояния", "Conditions", "Zustände", "Estados", "États"]
+
+const HINT_CONDITIONS: [str; 5] = [
+    "вверх/вниз выбор  пробел отметить  Esc назад", "up/down pick  space mark  Esc back",
+    "hoch/runter wählen  Leertaste setzen  Esc zurück",
+    "arriba/abajo elegir  espacio marcar  Esc volver",
+    "haut/bas choisir  espace cocher  Échap retour",
+]
+const HINT_PROMPT: [str; 5] = [
+    "Enter принять  Esc отмена", "Enter accept  Esc cancel", "Enter bestätigen  Esc abbrechen",
+    "Enter aceptar  Esc cancelar", "Entrée valider  Échap annuler",
+]
+
+const PROMPT_ADD: [str; 5] = [
+    "Добавить (гоблин 3 / Лира 17 24 15)", "Add (goblin 3 / Lyra 17 24 15)",
+    "Neu (goblin 3 / Lyra 17 24 15)", "Añadir (goblin 3 / Lyra 17 24 15)",
+    "Ajouter (gobelin 3 / Lyra 17 24 15)",
+]
+const PROMPT_DAMAGE: [str; 5] = [
+    "Урон (7 или 2d6+3)", "Damage (7 or 2d6+3)", "Schaden (7 oder 2d6+3)", "Daño (7 o 2d6+3)",
+    "Dégâts (7 ou 2d6+3)",
+]
+const PROMPT_HEAL: [str; 5] = [
+    "Лечение (7 или 2d6+3)", "Heal (7 or 2d6+3)", "Heilung (7 oder 2d6+3)", "Curar (7 o 2d6+3)",
+    "Soins (7 ou 2d6+3)",
+]
+const PROMPT_INITIATIVE: [str; 5] = [
+    "Инициатива", "Initiative", "Initiative", "Iniciativa", "Initiative",
+]
+const PROMPT_ROLL: [str; 5] = ["Бросок", "Roll", "Wurf", "Tirada", "Jet"]
+
+const JOINS: [str; 5] = [
+    "вступает в бой", "joins the fight", "greift ein", "entra en combate", "entre au combat",
+]
+const TAKES: [str; 5] = ["получает урон", "takes damage", "erleidet Schaden", "recibe daño", "subit des dégâts"]
+const HEALS: [str; 5] = ["лечится", "heals", "heilt", "se cura", "se soigne"]
+const FALLS: [str; 5] = ["падает!", "goes down!", "geht zu Boden!", "cae!", "tombe !"]
+const LEAVES: [str; 5] = ["покидает бой", "leaves the fight", "verlässt den Kampf", "abandona el combate", "quitte le combat"]
+const CONFIRM: [str; 5] = [
+    "Убрать? Нажмите x ещё раз:", "Remove? Press x again:", "Entfernen? Nochmal x:",
+    "¿Quitar? Pulsa x otra vez:", "Retirer ? Encore x :",
+]
+
+const BAD_LINE: [str; 5] = ["Пустая строка", "Empty line", "Leere Zeile", "Línea vacía", "Ligne vide"]
+const BAD_HITS: [str; 5] = [
+    "Хиты должны быть больше нуля", "Hit points must be above zero", "TP müssen über null sein",
+    "Los PG deben ser mayores que cero", "Les PV doivent dépasser zéro",
+]
+const BAD_MONSTER: [str; 5] = [
+    "Нет такого монстра. Свой: имя инициатива хиты КД",
+    "No such monster. Your own: name initiative HP AC",
+    "Monster unbekannt. Eigenes: Name Ini TP RK",
+    "No existe ese monstruo. Propio: nombre ini PG CA",
+    "Monstre inconnu. Le vôtre : nom ini PV CA",
+]
+const BAD_ROLL: [str; 5] = [
+    "Не понял бросок. Примеры: 7, d20, 2d6+3", "Bad roll. Try 7, d20, 2d6+3",
+    "Wurf unklar. Etwa 7, d20, 2d6+3", "Tirada no válida: 7, d20, 2d6+3",
+    "Jet incompris : 7, d20, 2d6+3",
+]
+const BAD_INITIATIVE: [str; 5] = [
+    "Нужно число от 0 до 100", "A number from 0 to 100", "Eine Zahl von 0 bis 100",
+    "Un número de 0 a 100", "Un nombre de 0 à 100",
+]
+const NOT_SAVED: [str; 5] = [
+    "Не удалось сохранить", "Could not save", "Speichern fehlgeschlagen", "No se pudo guardar",
+    "Échec de l'enregistrement",
+]
+
+/// The SRD 5.1 conditions as saved in the file, and their names on screen.
+const CONDITION_IDS: [str; 15] = [
+    "unconscious", "frightened", "exhaustion", "invisible", "incapacitated", "deafened",
+    "petrified", "restrained", "blinded", "poisoned", "charmed", "stunned", "paralyzed",
+    "prone", "grappled",
+]
+const CONDITION_NAMES: [[str; 15]; 5] = [
+    [
+        "Без сознания", "Испуган", "Истощён", "Невидим", "Недееспособен", "Оглох", "Окаменел",
+        "Опутан", "Ослеплён", "Отравлен", "Очарован", "Ошеломлён", "Парализован", "Сбит с ног",
+        "Схвачен",
+    ],
+    [
+        "Unconscious", "Frightened", "Exhaustion", "Invisible", "Incapacitated", "Deafened",
+        "Petrified", "Restrained", "Blinded", "Poisoned", "Charmed", "Stunned", "Paralyzed",
+        "Prone", "Grappled",
+    ],
+    [
+        "Bewusstlos", "Verängstigt", "Erschöpft", "Unsichtbar", "Kampfunfähig", "Taub",
+        "Versteinert", "Festgesetzt", "Blind", "Vergiftet", "Bezaubert", "Betäubt", "Gelähmt",
+        "Liegend", "Gepackt",
+    ],
+    [
+        "Inconsciente", "Asustado", "Agotado", "Invisible", "Incapacitado", "Ensordecido",
+        "Petrificado", "Apresado", "Cegado", "Envenenado", "Hechizado", "Aturdido",
+        "Paralizado", "Derribado", "Agarrado",
+    ],
+    [
+        "Inconscient", "Effrayé", "Épuisé", "Invisible", "Neutralisé", "Assourdi", "Pétrifié",
+        "Entravé", "Aveuglé", "Empoisonné", "Charmé", "Étourdi", "Paralysé", "À terre",
+        "Agrippé",
+    ],
+]
+
+/// The number of a language code, Russian when unknown.
+fn language(code: str) -> u64 {
+    for i in 0..5u64 {
+        if CODES[i] == code { return i }
+    }
+    0
+}
+
+const HEROES_TITLE: [str; 5] = ["Герои", "Heroes", "Helden", "Héroes", "Héros"]
+const FOES: [str; 5] = ["Враги", "Foes", "Feinde", "Enemigos", "Ennemis"]
+const VICTORY: [str; 5] = ["Победа!", "Victory!", "Sieg!", "¡Victoria!", "Victoire !"]
+const XP: [str; 5] = ["Опыт", "XP", "EP", "PX", "PX"]
+const HIT: [str; 5] = ["попадание", "hit", "Treffer", "acierto", "touché"]
+const MISS: [str; 5] = ["промах", "miss", "daneben", "fallo", "raté"]
+const CRITICAL: [str; 5] = [
+    "натуральная 20!",
+    "natural 20!",
+    "natürliche 20!",
+    "¡20 natural!",
+    "20 naturel !",
+]
+const SAVE: [str; 5] = ["спасбросок", "death save", "Todesrettung", "salvación", "sauvegarde"]
+const RISES: [str; 5] = ["встаёт!", "gets up!", "steht auf!", "¡se levanta!", "se relève !"]
+const DIES: [str; 5] = ["погибает", "dies", "stirbt", "muere", "meurt"]
+const STABLE: [str; 5] = ["стабилен", "is stable", "stabil", "estable", "stable"]
+const BAD_ATTACK: [str; 5] = ["Атакует монстр в свой ход: выберите цель", "A monster attacks on its turn: pick a target", "Monster greifen in ihrem Zug an: Ziel wählen", "El monstruo ataca en su turno: elige objetivo", "Un monstre attaque à son tour : choisir la cible"]
+const BAD_SAVE: [str; 5] = ["Спасбросок только у павшего героя", "Death saves are for a fallen hero", "Nur für gefallene Helden", "Solo para un héroe caído", "Réservé à un héros à terre"]
+const BAR: [str; 5] = [
+    "n ход  f атака  d урон  h лечить  u отмена  j журнал  ? все команды",
+    "n next  f attack  d damage  h heal  u undo  j log  ? all commands",
+    "n Zug  f Angriff  d Schaden  h Heilen  u zurück  j Chronik  ? alle Befehle",
+    "n turno  f ataque  d daño  h curar  u deshacer  j registro  ? comandos",
+    "n tour  f attaque  d dégâts  h soins  u annuler  j journal  ? commandes",
+]
+const BAR_FALLEN: [str; 5] = [
+    "n ход  s спасбросок  h лечить  d урон  x убрать  j журнал  ? все команды",
+    "n next  s death save  h heal  d damage  x remove  j log  ? all commands",
+    "n Zug  s Rettung  h Heilen  d Schaden  x weg  j Chronik  ? alle Befehle",
+    "n turno  s salvación  h curar  d daño  x quitar  j registro  ? comandos",
+    "n tour  s sauvegarde  h soins  d dégâts  x retirer  j journal  ? commandes",
+]
+const HELP_TITLE: [str; 5] = [
+    "Команды",
+    "Commands",
+    "Befehle",
+    "Comandos",
+    "Commandes",
+]
+const HELP_CLOSE: [str; 5] = [
+    "Любая клавиша закрывает справку. Русская раскладка тоже работает.",
+    "Any key closes this.",
+    "Beliebige Taste schließt.",
+    "Cualquier tecla cierra la ayuda.",
+    "Une touche ferme l’aide.",
+]
+const HELP: [[str; 18]; 5] = [
+    [
+        "n следующий ход",
+        "f монстр, чей сейчас ход, атакует выбранного",
+        "s спасбросок от смерти для павшего героя",
+        "d урон числом или броском: 7, 2d6+3",
+        "h лечение числом или броском",
+        "a добавить: «гоблин 3» или «Лира 17 24 15»",
+        "x убрать участника, два нажатия",
+        "c состояния",
+        "i исправить инициативу",
+        "o заметка об участнике",
+        "r бросить кубики",
+        "b следующая локация",
+        "l следующий язык",
+        "j весь журнал боя",
+        "u отменить последнее действие",
+        "e завершить бой: убрать монстров",
+        "? эта справка",
+        "q выйти",
+    ],
+    [
+        "n next turn",
+        "f the monster whose turn it is attacks the selected one",
+        "s death save for a fallen hero",
+        "d damage as a number or a roll: 7, 2d6+3",
+        "h heal by a number or a roll",
+        "a add: “goblin 3” or “Lyra 17 24 15”",
+        "x remove, press twice",
+        "c conditions",
+        "i set initiative",
+        "o note",
+        "r roll dice",
+        "b next place",
+        "l next language",
+        "j the whole log",
+        "u undo the last action",
+        "e end the fight: remove monsters",
+        "? this help",
+        "q quit",
+    ],
+    [
+        "n nächster Zug",
+        "f das Monster am Zug greift das gewählte Ziel an",
+        "s Todesrettungswurf für gefallene Helden",
+        "d Schaden als Zahl oder Wurf: 7, 2d6+3",
+        "h Heilung als Zahl oder Wurf",
+        "a neu: „goblin 3“ oder „Lyra 17 24 15“",
+        "x entfernen, zweimal drücken",
+        "c Zustände",
+        "i Initiative ändern",
+        "o Notiz",
+        "r würfeln",
+        "b nächster Ort",
+        "l nächste Sprache",
+        "j das ganze Protokoll",
+        "u letzte Aktion rückgängig",
+        "e Kampf beenden: Monster entfernen",
+        "? diese Hilfe",
+        "q beenden",
+    ],
+    [
+        "n turno siguiente",
+        "f el monstruo en turno ataca al elegido",
+        "s salvación de muerte de un héroe caído",
+        "d daño como número o tirada: 7, 2d6+3",
+        "h curar con número o tirada",
+        "a añadir: «goblin 3» o «Lyra 17 24 15»",
+        "x quitar, pulsa dos veces",
+        "c estados",
+        "i cambiar iniciativa",
+        "o nota",
+        "r tirar dados",
+        "b lugar siguiente",
+        "l idioma siguiente",
+        "j el registro completo",
+        "u deshacer la última acción",
+        "e terminar: quitar monstruos",
+        "? esta ayuda",
+        "q salir",
+    ],
+    [
+        "n tour suivant",
+        "f le monstre actif attaque la cible choisie",
+        "s jet contre la mort d’un héros à terre",
+        "d dégâts en nombre ou jet : 7, 2d6+3",
+        "h soins en nombre ou jet",
+        "a ajouter : « gobelin 3 » ou « Lyra 17 24 15 »",
+        "x retirer, deux appuis",
+        "c états",
+        "i changer l’initiative",
+        "o note",
+        "r lancer les dés",
+        "b lieu suivant",
+        "l langue suivante",
+        "j tout le journal",
+        "u annuler la dernière action",
+        "e finir : retirer les monstres",
+        "? cette aide",
+        "q quitter",
+    ],
+]
+const TOO_SMALL: [str; 5] = [
+    "Увеличьте окно до 80×24 или нажмите q.", "Make the window 80×24 or press q.",
+    "Fenster auf 80×24 vergrößern oder q.", "Amplía la ventana a 80×24 o pulsa q.",
+    "Agrandissez à 80×24 ou appuyez sur q.",
+]
+const ROLL_INITIATIVE: [str; 5] = [
+    "Бросьте инициативу!",
+    "Roll for initiative!",
+    "Würfelt Initiative!",
+    "¡Tirad iniciativa!",
+    "Lancez l’initiative !",
+]
+const FUMBLE: [str; 5] = [
+    "натуральная 1…",
+    "natural 1…",
+    "natürliche 1…",
+    "1 natural…",
+    "1 naturel…",
+]
+const DOWN_TURN: [str; 5] = [
+    "Ходящий повержен: нажмите n",
+    "Whoever has the turn is down: press n",
+    "Wer am Zug ist, liegt: n drücken",
+    "El del turno ha caído: pulsa n",
+    "Celui qui joue est à terre : n",
+]
+const JOURNAL_KEYS: [str; 5] = [
+    "вверх/вниз по строке  влево/вправо по странице  Esc назад",
+    "up/down by line  left/right by page  Esc back",
+    "hoch/runter zeilenweise  links/rechts seitenweise  Esc zurück",
+    "arriba/abajo por línea  izquierda/derecha por página  Esc volver",
+    "haut/bas par ligne  gauche/droite par page  Échap retour",
+]
+const TURN: [str; 5] = ["Ходит", "Turn:", "Am Zug:", "Turno:", "Au tour de"]
+const HERO_EXAMPLE: [str; 5] = [
+    "a: Лира 17 24 15", "a: Lyra 17 24 15", "a: Lyra 17 24 15", "a: Lyra 17 24 15",
+    "a: Lyra 17 24 15",
+]
+const HERO_FIELDS: [str; 5] = [
+    "имя, ини, хиты, КД", "name, ini, HP, AC", "Name, Ini, TP, RK", "nombre, ini, PG, CA",
+    "nom, ini, PV, CA",
+]
+const NOTHING_UNDONE: [str; 5] = [
+    "Отменять нечего",
+    "Nothing to undo",
+    "Nichts rückgängig zu machen",
+    "Nada que deshacer",
+    "Rien à annuler",
+]
+const UNDONE: [str; 5] = [
+    "Последнее действие отменено",
+    "Last action undone",
+    "Letzte Aktion rückgängig",
+    "Última acción deshecha",
+    "Dernière action annulée",
+]
+const CONFIRM_END: [str; 5] = [
+    "Завершить бой и убрать монстров? Ещё раз e",
+    "End the fight, remove monsters? e again",
+    "Kampf beenden, Monster entfernen? Nochmal e",
+    "¿Terminar y quitar monstruos? Otra vez e",
+    "Finir et retirer les monstres ? Encore e",
+]
+const FIGHT_OVER: [str; 5] = [
+    "Бой окончен.",
+    "The fight is over.",
+    "Der Kampf ist vorbei.",
+    "El combate ha terminado.",
+    "Le combat est fini.",
+]
+const HERO_ROLLS: [str; 5] = [
+    "Ход героя: игрок бросает сам, нажмите d",
+    "A hero's turn: the player rolls, press d",
+    "Heldenzug: der Spieler würfelt, dann d",
+    "Turno de héroe: el jugador tira, pulsa d",
+    "Tour d'un héros : le joueur lance, puis d",
+]
+const ADVICE_SETUP: [str; 5] = [
+    "a: добавить, n: начать бой",
+    "a: add, n: start the fight",
+    "a: neu, n: Kampf beginnen",
+    "a: añadir, n: empezar",
+    "a : ajouter, n : commencer",
+]
+const ADVICE_MONSTER: [str; 5] = [
+    "стрелки: цель, f: атака, n: дальше",
+    "arrows: target, f: attack, n: next",
+    "Pfeile: Ziel, f Angriff, n weiter",
+    "flechas: objetivo, f: ataque, n",
+    "flèches : cible, f : attaque, n",
+]
+const ADVICE_HERO: [str; 5] = [
+    "стрелки: цель, d: урон, n: дальше",
+    "arrows: target, d: damage, n: next",
+    "Pfeile: Ziel, d Schaden, n weiter",
+    "flechas: objetivo, d: daño, n",
+    "flèches : cible, d : dégâts, n",
+]
+const ADVICE_SAVE: [str; 5] = [
+    "выберите павшего, s: спасбросок",
+    "select the fallen, s: death save",
+    "Gefallenen wählen, s: Rettung",
+    "elige al caído, s: salvación",
+    "héros à terre, s : sauvegarde",
+]
+const ADVICE_DOWN: [str; 5] = [
+    "ходящий повержен, n: дальше",
+    "they are down, n: next",
+    "liegt am Boden, n: weiter",
+    "ha caído, n: siguiente",
+    "à terre, n : suivant",
+]
+const ADVICE_END: [str; 5] = [
+    "враги пали, e: завершить бой",
+    "foes are down, e: end the fight",
+    "Feinde besiegt, e: Kampf beenden",
+    "enemigos caídos, e: terminar",
+    "ennemis à terre, e : finir",
+]
+const BAR_SETUP: [str; 5] = [
+    "a добавить  n начать бой  i инициатива  x убрать  j журнал  ? все команды",
+    "a add  n start  i initiative  x remove  j log  ? all commands",
+    "a neu  n beginnen  i Initiative  x weg  j Chronik  ? alle Befehle",
+    "a añadir  n empezar  i iniciativa  x quitar  j registro  ? comandos",
+    "a ajout  n commencer  i initiative  x retirer  j journal  ? commandes",
+]
+const BAD_NAME: [str; 5] = [
+    "Это имя уже занято",
+    "That name is taken",
+    "Der Name ist vergeben",
+    "Ese nombre ya existe",
+    "Ce nom est déjà pris",
+]
+const BAD_COUNT: [str; 5] = [
+    "Монстров за раз: от 1 до 20",
+    "From 1 to 20 monsters at once",
+    "1 bis 20 Monster auf einmal",
+    "De 1 a 20 monstruos a la vez",
+    "De 1 à 20 monstres à la fois",
+]
